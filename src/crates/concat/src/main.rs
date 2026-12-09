@@ -182,12 +182,14 @@ fn run_review_ingest(
 
     // 2. Otherwise ingest headlessly and open the GUI window on the review project.
     let mut api = concat_api::Api::new(Arc::new(|_| {})).map_err(slint::PlatformError::Other)?;
-    let reply = api
-        .dispatch(request)
-        .map_err(|error| slint::PlatformError::Other(error.message))?;
-    let project_path = match reply {
-        concat_api::Reply::ReviewIngest(result) => PathBuf::from(result.project_path),
-        _ => {
+    let project_path = match api.dispatch(request) {
+        concat_api::Response::Result(concat_api::Reply::ReviewIngest(result)) => {
+            PathBuf::from(result.project_path)
+        }
+        concat_api::Response::Error(error) => {
+            return Err(slint::PlatformError::Other(error.message));
+        }
+        concat_api::Response::Result(_) => {
             return Err(slint::PlatformError::Other(
                 "review.ingest returned unexpected reply".to_owned(),
             ));
