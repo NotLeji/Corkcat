@@ -85,6 +85,7 @@ mod monitor;
 mod placing;
 mod project_files;
 mod publish;
+mod review;
 mod speech;
 #[cfg(test)]
 mod speed_curve_tests;
@@ -1156,6 +1157,7 @@ pub struct Studio {
     /// line of the activity trail; see `note_activity`.
     activity_burst: Option<crate::panes::Burst>,
     pub toast: ToastState,
+    pub review: review::ReviewState,
 
     // ── the launch screen ──
     pub on_start: bool,
@@ -3011,6 +3013,7 @@ impl Studio {
             menu_token: 0,
             activity_burst: None,
             toast: ToastState::default(),
+            review: review::ReviewState::default(),
             on_start: true,
             start,
             recents,

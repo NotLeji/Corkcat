@@ -11,6 +11,7 @@ import { NumberField } from "../primitives/number-field.slint";
 import { Select } from "../primitives/select.slint";
 import { Pane, PaneHeader } from "pane.slint";
 import { PaneKind, PaneSwitcher } from "pane-switcher.slint";
+import { Review } from "review-pane.slint";
 import { ClipKind, StageGuideData, StageItemData } from "../timeline/model.slint";
 import { ContextMenu, MenuMetrics, MenuRow } from "../primitives/context-menu.slint";
 
@@ -1111,6 +1112,133 @@ export component PreviewPane inherits Rectangle {
                     frame-menu.request-x = self.absolute-position.x - root.absolute-position.x + x;
                     frame-menu.request-y = self.absolute-position.y - root.absolute-position.y + y;
                     root.frame-token += 1;
+                }
+            }
+
+            // Review annotations rendered over the paused stage (hidden during playback).
+            if !root.playing: Rectangle {
+                x: stage.x;
+                y: stage.y;
+                width: stage.width;
+                height: stage.height;
+                clip: true;
+
+                for stroke in Review.overlay-strokes: Path {
+                    x: 0;
+                    y: 0;
+                    width: parent.width;
+                    height: parent.height;
+                    viewbox-width: 1000;
+                    viewbox-height: 1000;
+                    commands: stroke.commands;
+                    stroke: stroke.color;
+                    stroke-width: Math.max(2px, stroke.width * Math.min(parent.width, parent.height));
+                    stroke-line-cap: round;
+                }
+
+                if Review.draft-stroke-commands != "": Path {
+                    x: 0;
+                    y: 0;
+                    width: parent.width;
+                    height: parent.height;
+                    viewbox-width: 1000;
+                    viewbox-height: 1000;
+                    commands: Review.draft-stroke-commands;
+                    stroke: #ff3b30;
+                    stroke-width: Math.max(2px, 0.004 * Math.min(parent.width, parent.height));
+                    stroke-line-cap: round;
+                }
+
+                if Review.annotating: TouchArea {
+                    x: 0;
+                    y: 0;
+                    width: parent.width;
+                    height: parent.height;
+                    mouse-cursor: crosshair;
+
+                    pointer-event(ev) => {
+                        if (ev.button == PointerEventButton.left && ev.kind == PointerEventKind.down) {
+                            Review.stage-annotate-down(
+                                self.mouse-x / Math.max(1px, parent.width),
+                                self.mouse-y / Math.max(1px, parent.height),
+                            );
+                        } else if (ev.kind == PointerEventKind.up && ev.button == PointerEventButton.left) {
+                            Review.stage-annotate-up(
+                                self.mouse-x / Math.max(1px, parent.width),
+                                self.mouse-y / Math.max(1px, parent.height),
+                            );
+                        }
+                    }
+
+                    moved => {
+                        if (self.pressed) {
+                            Review.stage-annotate-move(
+                                self.mouse-x / Math.max(1px, parent.width),
+                                self.mouse-y / Math.max(1px, parent.height),
+                            );
+                        }
+                    }
+                }
+            }
+
+            // Compact Annotate toolbar pill over the paused stage.
+            if !root.playing && stage.width > 120px: Rectangle {
+                x: stage.x + stage.width - self.width - 8px;
+                y: stage.y + 8px;
+                width: ann-row.preferred-width;
+                height: 26px;
+                border-radius: 13px;
+                background: Theme.scrim;
+
+                ann-row := HorizontalLayout {
+                    padding-left: 8px;
+                    padding-right: 8px;
+                    spacing: 6px;
+
+                    Rectangle {
+                        width: ann-lbl.preferred-width + 10px;
+                        height: 20px;
+                        y: 3px;
+                        border-radius: 10px;
+                        background: Review.annotating ? Theme.accent : Colors.transparent;
+
+                        ann-lbl := Text {
+                            text: I18n.t("review.annotate");
+                            color: Review.annotating ? Theme.on-accent : Theme.on-scrim;
+                            font-size: Theme.fs-xs;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+
+                        TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { Review.toggle-annotating(); }
+                        }
+                    }
+
+                    if Review.annotating: HorizontalLayout {
+                        spacing: 4px;
+                        for tool-id in ["freehand", "rect", "arrow"]: Rectangle {
+                            width: 48px;
+                            height: 20px;
+                            y: 3px;
+                            border-radius: 10px;
+                            background: Review.annotate-tool == tool-id ? Theme.accent : Colors.transparent;
+
+                            Text {
+                                text: tool-id;
+                                color: Review.annotate-tool == tool-id ? Theme.on-accent : Theme.on-scrim;
+                                font-size: Theme.fs-xs;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+
+                            TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { Review.set-annotate-tool(tool-id); }
+                            }
+                        }
+                    }
                 }
             }
 

@@ -18,6 +18,7 @@ import { TimelineTray } from "../timeline/tray.slint";
 import { TrackHeaders } from "../timeline/track-header.slint";
 import { Lanes } from "../timeline/lanes.slint";
 import { VuMeter } from "../timeline/vu-meter.slint";
+import { Review } from "review-pane.slint";
 
 // The timeline pane: tabs, tray, and then the lane grid — a fixed header
 // column beside the lanes themselves, and the VU meters at their far edge.
@@ -614,6 +615,32 @@ export component TimelinePane inherits Rectangle {
                 // reported as it changes, and once at first layout.
                 changed width => { root.lanes-resized(self.width / 1px); }
                 init => { root.lanes-resized(self.width / 1px); }
+            }
+
+            // Review marker pins and span bars along the timeline ruler.
+            Rectangle {
+                x: lanes.x;
+                y: 0;
+                width: lanes.width;
+                height: root.ruler-height;
+                clip: true;
+
+                for marker in Review.all-markers: Rectangle {
+                    property <length> px: ((marker.at - root.scroll-left) / Math.max(0.0001, root.seconds-per-pixel)) * 1px;
+                    property <length> span-w: marker.len > 0 ? Math.max(8px, (marker.len / Math.max(0.0001, root.seconds-per-pixel)) * 1px) : 8px;
+
+                    x: self.px - (marker.len > 0 ? 0px : 4px);
+                    y: 2px;
+                    width: self.span-w;
+                    height: marker.len > 0 ? 6px : 8px;
+                    border-radius: 3px;
+                    background: marker.resolved ? marker.color.with-alpha(0.35) : marker.color;
+
+                    TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { Review.jump-to-marker(marker.id); }
+                    }
+                }
             }
 
             // Across the bottom of the lanes: where the view is along the
