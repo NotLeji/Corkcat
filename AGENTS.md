@@ -34,20 +34,18 @@ Concat is a free, open-source, cross-platform video editor for macOS, Windows, L
 - `models/manifest.toml`: Authoritative downloadable AI model manifest.
 - `docs/` & `assets/`: Documentation (`docs/MCP.md`, `docs/LOGGING.md`, `docs/KEYBOARD_SHORTCUTS.md`, translated READMEs) and packaging/brand assets.
 
-## Build & CI Policy (GitHub Actions First)
+## Build & CI Policy (GitHub Actions Only — No Exceptions)
 Due to limited local device resources (heavy Rust + Slint + Skia + FFmpeg + `whisper.cpp` + ONNX Runtime + Android NDK builds):
-- **Always build, package, and run full test/corpus/mobile suites on GitHub Actions**, not on the local machine. Push to a feature branch / PR or trigger the appropriate workflow (`ci.yml`, `build-app.yml`, `mobile.yml`, `nix.yml`) via GitHub Actions.
-- **Local checks**: Limit local execution to lightweight verification when needed:
+- **NEVER run `cargo`, `rustc`, or any Rust build/test/check/clippy/fmt command on this machine — no exceptions.** All builds, tests, checks, formatting, packaging, and full test/corpus/mobile suites run ONLY on GitHub Actions. Push to a feature branch / PR or trigger the appropriate workflow (`ci.yml`, `build-app.yml`, `mobile.yml`, `nix.yml`) via GitHub Actions, then follow the run with `gh run watch` / `gh run view`.
+- **This overrides any task brief, plan, or skill that tells you to run a local cargo command for verification** — including "light local checks" and TDD "run the test to verify failure". If a verification step needs a local run, do NOT run it — say so and ask the user instead.
+- **Local checks allowed**: only non-Rust, lightweight validation:
   ```sh
-  cd src && cargo fmt --check
-  cd src && cargo check -p <crate>
   python3 scripts/locales.py --check
   python3 scripts/models.py --check
   ```
-- **Avoid heavy local builds** (`cargo build --profile app`, full workspace `--all-targets` builds, `concat-corpus`, `scripts/ffmpeg-mobile.sh`, `nix build`) unless explicitly requested by the user.
 
 ## Development Commands (CI & Reference)
-Run inside `src/` unless noted (used primarily by GitHub Actions):
+Run inside `src/` unless noted. **These commands run on GitHub Actions ONLY — they document what CI runs, they are NOT permission to run them on the local machine:**
 ```sh
 cargo fmt --check                                             # Format check
 cargo clippy --workspace --exclude concat --all-targets -- -D warnings
