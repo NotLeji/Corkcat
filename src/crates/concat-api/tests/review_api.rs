@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // SPDX-FileCopyrightText: 2026 Jareer Abdullah
 
+//! Integration tests for review markers and review API methods.
+
 use std::sync::Arc;
 
 use concat_api::{

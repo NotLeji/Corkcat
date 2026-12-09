@@ -157,7 +157,9 @@ fn marker_commands_add_update_remove_and_undo() {
         .expect("add marker")
         .commit
         .expect("commit produced");
-    history.record(added, Step::new(vec![add_cmd], (), ())).expect("record");
+    history
+        .record(added, Step::new(vec![add_cmd], (), ()))
+        .expect("record");
 
     let marker_id = history.current().sequences.get(seq_id).unwrap().markers[0]
         .known()
@@ -179,7 +181,9 @@ fn marker_commands_add_update_remove_and_undo() {
         .expect("update marker")
         .commit
         .expect("commit produced");
-    history.record(updated, Step::new(vec![upd_cmd], (), ())).expect("record");
+    history
+        .record(updated, Step::new(vec![upd_cmd], (), ()))
+        .expect("record");
     assert!(
         history.current().sequences.get(seq_id).unwrap().markers[0]
             .known()
@@ -195,7 +199,9 @@ fn marker_commands_add_update_remove_and_undo() {
         .expect("remove marker")
         .commit
         .expect("commit produced");
-    history.record(removed, Step::new(vec![rm_cmd], (), ())).expect("record");
+    history
+        .record(removed, Step::new(vec![rm_cmd], (), ()))
+        .expect("record");
     assert!(
         history
             .current()
@@ -226,7 +232,9 @@ fn marker_commands_add_update_remove_and_undo() {
         .expect("set source_ref")
         .commit
         .expect("commit produced");
-    history.record(set_ref, Step::new(vec![ref_cmd.clone()], (), ())).expect("record");
+    history
+        .record(set_ref, Step::new(vec![ref_cmd.clone()], (), ()))
+        .expect("record");
     assert_eq!(
         history
             .current()

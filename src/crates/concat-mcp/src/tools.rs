@@ -1210,7 +1210,10 @@ mod tests {
                 "marker_update",
                 json!({ "path": "/tmp/Cut", "marker": "m1", "resolved": true }),
             ),
-            ("marker_remove", json!({ "path": "/tmp/Cut", "marker": "m1" })),
+            (
+                "marker_remove",
+                json!({ "path": "/tmp/Cut", "marker": "m1" }),
+            ),
             (
                 "review_ingest",
                 json!({ "videoPath": "/tmp/render.mp4", "sourceRef": "scenes/intro.html" }),
