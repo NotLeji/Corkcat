@@ -225,9 +225,25 @@ const KNOWN_MODELS: &[KnownModel] = &[
     KnownModel {
         id: "small",
         label: "Small (Multilingual)",
-        blurb: "Best quality offered, any language.",
+        blurb: "Solid accuracy, any language.",
         approx_bytes: 487_601_967,
         sha256: "1be3a9b2063867b937e64e2ec7483364a79917e157fa98c5d94b5c1fffea987b",
+        english_only: false,
+    },
+    KnownModel {
+        id: "large-v3-turbo-q5_0",
+        label: "Large v3 Turbo Q5 (Multilingual)",
+        blurb: "Near-large-v3 accuracy at turbo speed, 5-bit quantized (~574 MB).",
+        approx_bytes: 574_041_195,
+        sha256: "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2",
+        english_only: false,
+    },
+    KnownModel {
+        id: "large-v3-turbo-q8_0",
+        label: "Large v3 Turbo Q8 (Multilingual)",
+        blurb: "Highest accuracy offered at turbo speed, 8-bit quantized (~874 MB).",
+        approx_bytes: 874_188_075,
+        sha256: "317eb69c11673c9de1e1f0d459b253999804ec71ac4c23c17ecf5fbe24e259a1",
         english_only: false,
     },
 ];
