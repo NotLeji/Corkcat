@@ -122,3 +122,120 @@ fn annotation_bounds_clamps_out_of_range_and_nan_coordinates() {
     assert!((x - 0.0).abs() < 1e-6);
     assert!((y - 0.5).abs() < 1e-6);
 }
+
+#[test]
+fn marker_commands_add_update_remove_and_undo() {
+    use concat_doc::commands::{self, Command};
+    use concat_doc::{Budget, Entry as Step, History};
+
+    let doc = Document::<Model>::new();
+    let mut draft = doc.begin("init", Origin(0));
+    let seq_id: SequenceId = draft.mint().unwrap();
+    draft
+        .sequences
+        .insert(seq_id, Sequence::new("Main", Frame::hd()))
+        .unwrap();
+    draft.view.showing = Some(seq_id);
+    draft.view.tabs.push(seq_id);
+    let mut history: History<Model, Command, ()> = History::new(
+        draft.commit().unwrap().document().clone(),
+        Budget::default(),
+    );
+
+    let add_cmd = Command::MarkerAdd {
+        sequence: seq_id,
+        at: Tick::new(2 * TICKS_PER_SECOND),
+        len: TickDur::ZERO,
+        name: "circle misalignment".into(),
+        color: Some(Color::rgb(255, 64, 64)),
+        tag: Some(ReviewTag::Fix),
+        annotations: vec![],
+    };
+    let added = commands::run(history.current(), &add_cmd, Origin(0))
+        .expect("add marker")
+        .commit
+        .expect("commit produced");
+    history.record(added, Step::new(vec![add_cmd], (), ()));
+
+    let marker_id = history.current().sequences.get(seq_id).unwrap().markers[0]
+        .known()
+        .unwrap()
+        .id;
+
+    let upd_cmd = Command::MarkerUpdate {
+        sequence: seq_id,
+        marker: marker_id,
+        at: None,
+        len: None,
+        name: None,
+        color: None,
+        tag: None,
+        resolved: Some(true),
+        annotations: None,
+    };
+    let updated = commands::run(history.current(), &upd_cmd, Origin(0))
+        .expect("update marker")
+        .commit
+        .expect("commit produced");
+    history.record(updated, Step::new(vec![upd_cmd], (), ()));
+    assert!(
+        history.current().sequences.get(seq_id).unwrap().markers[0]
+            .known()
+            .unwrap()
+            .resolved
+    );
+
+    let rm_cmd = Command::MarkerRemove {
+        sequence: seq_id,
+        marker: marker_id,
+    };
+    let removed = commands::run(history.current(), &rm_cmd, Origin(0))
+        .expect("remove marker")
+        .commit
+        .expect("commit produced");
+    history.record(removed, Step::new(vec![rm_cmd], (), ()));
+    assert!(
+        history
+            .current()
+            .sequences
+            .get(seq_id)
+            .unwrap()
+            .markers
+            .is_empty()
+    );
+
+    history.undo().expect("undo remove");
+    assert_eq!(
+        history
+            .current()
+            .sequences
+            .get(seq_id)
+            .unwrap()
+            .markers
+            .len(),
+        1
+    );
+
+    let ref_cmd = Command::SetSequenceSourceRef {
+        sequence: seq_id,
+        source_ref: Some("scenes/intro.html".into()),
+    };
+    let set_ref = commands::run(history.current(), &ref_cmd, Origin(0))
+        .expect("set source_ref")
+        .commit
+        .expect("commit produced");
+    history.record(set_ref, Step::new(vec![ref_cmd.clone()], (), ()));
+    assert_eq!(
+        history
+            .current()
+            .sequences
+            .get(seq_id)
+            .unwrap()
+            .source_ref
+            .as_deref(),
+        Some("scenes/intro.html")
+    );
+    // Setting the same source_ref again must be a no-op (no commit).
+    let noop = commands::run(history.current(), &ref_cmd, Origin(0)).expect("noop source_ref");
+    assert!(noop.commit.is_none());
+}

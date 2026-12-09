@@ -2063,6 +2063,10 @@ fn command_kind(command: &Command) -> &'static str {
         Command::SetMediaColorRange { .. } => "Colour range",
         Command::SetMediaBeats { marks: None, .. } => "Beats off",
         Command::SetMediaBeats { .. } => "Beats",
+        Command::MarkerAdd { .. } => "Add marker",
+        Command::MarkerUpdate { .. } => "Update marker",
+        Command::MarkerRemove { .. } => "Remove marker",
+        Command::SetSequenceSourceRef { .. } => "Set source reference",
     }
 }
 

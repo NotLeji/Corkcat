@@ -46,6 +46,7 @@ mod clips;
 pub mod consolidation;
 mod heard;
 mod look;
+mod markers;
 mod place;
 mod project;
 mod speed;
@@ -58,8 +59,9 @@ use crate::document::{ChangeSet, Commit, Document, Draft, Origin, Rejected};
 use crate::id::{AnyId, MintError, RawId, TypedId, Writer};
 use crate::model::{
     Background, BeatMarks, CaptionLook, Color, ColorRange, Cover, Crop, CutIn, Cutout, Ease,
-    Effect, Frame, Item, ItemId, LaneId, Mask, MaskId, Media, MediaId, Model, Motion, SequenceId,
-    ShapeStyle, Speed, SpeedPoint, Stabilize, Stroke, TimedWord, Title, Violation, VoiceMix,
+    Effect, Frame, FrameAnnotation, Item, ItemId, LaneId, MarkerId, Mask, MaskId, Media, MediaId,
+    Model, Motion, ReviewTag, SequenceId, ShapeStyle, Speed, SpeedPoint, Stabilize, Stroke,
+    TimedWord, Title, Violation, VoiceMix,
 };
 use crate::table::TableError;
 use crate::time::{Tick, TickDur, TickLen};
@@ -941,6 +943,58 @@ pub enum Command {
         /// The family.
         family: String,
     },
+    /// `marker.add`: add a timeline or review marker on a sequence.
+    MarkerAdd {
+        /// The sequence.
+        sequence: SequenceId,
+        /// Position on the timeline.
+        at: Tick,
+        /// Length (zero for a point marker).
+        len: TickDur,
+        /// Note or label.
+        name: String,
+        /// Optional colour.
+        color: Option<Color>,
+        /// Optional review tag.
+        tag: Option<ReviewTag>,
+        /// Optional frame-space annotations.
+        annotations: Vec<FrameAnnotation>,
+    },
+    /// `marker.update`: update fields on an existing marker.
+    MarkerUpdate {
+        /// The sequence.
+        sequence: SequenceId,
+        /// The marker to update.
+        marker: MarkerId,
+        /// Updated position.
+        at: Option<Tick>,
+        /// Updated duration.
+        len: Option<TickDur>,
+        /// Updated label.
+        name: Option<String>,
+        /// Updated colour (`Some(None)` clears).
+        color: Option<Option<Color>>,
+        /// Updated tag (`Some(None)` clears).
+        tag: Option<Option<ReviewTag>>,
+        /// Updated resolved flag.
+        resolved: Option<bool>,
+        /// Updated annotations list.
+        annotations: Option<Vec<FrameAnnotation>>,
+    },
+    /// `marker.remove`: remove a marker from a sequence.
+    MarkerRemove {
+        /// The sequence.
+        sequence: SequenceId,
+        /// The marker to remove.
+        marker: MarkerId,
+    },
+    /// Set or clear a sequence's source file reference.
+    SetSequenceSourceRef {
+        /// The sequence.
+        sequence: SequenceId,
+        /// Optional source file path or identifier.
+        source_ref: Option<String>,
+    },
 }
 
 impl Command {
@@ -1027,6 +1081,10 @@ impl Command {
             Command::SetCover { .. } => "Set cover",
             Command::AddFont { .. } => "Add font",
             Command::RemoveFont { .. } => "Remove font",
+            Command::MarkerAdd { .. } => "Add marker",
+            Command::MarkerUpdate { .. } => "Update marker",
+            Command::MarkerRemove { .. } => "Remove marker",
+            Command::SetSequenceSourceRef { .. } => "Set source reference",
         };
         label.to_owned()
     }
@@ -1465,6 +1523,41 @@ impl Ed<'_> {
                 self.d.fonts.retain(|font| font.family != *family);
                 Ok(())
             }
+            C::MarkerAdd {
+                sequence,
+                at,
+                len,
+                name,
+                color,
+                tag,
+                annotations,
+            } => self.marker_add(*sequence, *at, *len, name, *color, tag.clone(), annotations),
+            C::MarkerUpdate {
+                sequence,
+                marker,
+                at,
+                len,
+                name,
+                color,
+                tag,
+                resolved,
+                annotations,
+            } => self.marker_update(
+                *sequence,
+                *marker,
+                *at,
+                *len,
+                name.as_deref(),
+                *color,
+                tag.clone(),
+                *resolved,
+                annotations.as_deref(),
+            ),
+            C::MarkerRemove { sequence, marker } => self.marker_remove(*sequence, *marker),
+            C::SetSequenceSourceRef {
+                sequence,
+                source_ref,
+            } => self.set_sequence_source_ref(*sequence, source_ref.as_deref()),
         }
     }
 
