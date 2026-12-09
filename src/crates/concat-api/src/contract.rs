@@ -14,9 +14,10 @@ use serde_json::{Map, Value, json};
 
 use crate::message::{
     API_VERSION, ApiError, CaptionInfo, CaptionStyleInfo, CaptionsEdited, ClipBounds, Done,
-    ErrorCode, Event, JobStatus, MarkerInfo, ModelsInfo, PackageInfo, PeaksInfo, Picture, Request,
+    ErrorCode, Event, JobStatus, ModelsInfo, PackageInfo, PeaksInfo, Picture, Request,
     ReviewExportResult, ReviewIngestResult, ShapeCard, Started, VersionInfo, Written,
 };
+use crate::wire::MarkerInfo;
 
 /// Where the published document lives: the website (ConcatApp/website)
 /// serves each release's copy at this path.
