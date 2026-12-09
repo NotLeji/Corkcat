@@ -278,9 +278,9 @@ mod tests {
     use std::sync::mpsc;
 
     use concat_doc::model::{
-        Frame, Lane, Marker, MarkerId, MediaKind, ReviewTag, Sequence, SequenceId,
+        Frame, Lane, Marker, MarkerId, MediaKind, OrderKey, ReviewTag, Sequence, SequenceId,
     };
-    use concat_doc::{OrderKey, TICKS_PER_SECOND, TickLen};
+    use concat_doc::{TICKS_PER_SECOND, TickLen};
 
     #[test]
     fn watcher_waits_for_write_stability_before_firing() {
