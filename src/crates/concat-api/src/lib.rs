@@ -56,14 +56,15 @@ use concat_host::preview::{FrameSpec, Monitor};
 use concat_host::stabilize::{StabilizeRequest, Stabilizers};
 use concat_host::templates::{self, SlotFill};
 use concat_host::{ProjectInfo, Session, Titles, lock, media, projects};
-pub use wire::{Command, VideoSettings};
+pub use wire::{AnnotationShape, Command, FrameAnnotation, MarkerInfo, ReviewTag, VideoSettings};
 
 pub use message::{
     API_VERSION, ApiError, CaptionEditOp, CaptionInfo, CaptionLayoutChange, CaptionLayoutInfo,
     CaptionSegment, CaptionStyleInfo, CaptionWord, CaptionWordInfo, CaptionsEdited, ClipBounds,
-    Dirs, Done, EditorView, ErrorCode, Event, ExportSpec, Fill, JobState, JobStatus, ModelInfo,
-    ModelsInfo, PackageInfo, ParamInfo, PeaksInfo, Picture, Reply, Request, Response, SettingsView,
-    ShapeCard, Started, VersionInfo, VoiceItem, Written,
+    Dirs, Done, EditorView, ErrorCode, Event, ExportSpec, Fill, JobState, JobStatus, MarkerFilter,
+    ModelInfo, ModelsInfo, PackageInfo, ParamInfo, PeaksInfo, Picture, Reply, Request, Response,
+    ReviewExportResult, ReviewIngestResult, SettingsView, ShapeCard, Started, VersionInfo,
+    VoiceItem, Written,
 };
 
 /// The export sheet's middle quality, and what an export gets when the
@@ -233,6 +234,19 @@ impl OpenProjects {
     }
 }
 
+/// Optional hook allowing an embedded GUI window to handle `marker.*` and
+/// `review.*` requests targeting the project it currently holds open, so live
+/// sessions serve review RPCs without conflicting with [`Holder::Window`].
+pub trait ReviewWindowBridge: Send + Sync {
+    /// Handle a review or marker [`Request`] if it targets the window's open
+    /// project (or if the window should handle `review.ingest`).
+    ///
+    /// Return `Ok(Some(reply))` when handled by the window, `Ok(None)` to fall
+    /// back to the headless [`Api`] session, or `Err(error)` when the window
+    /// rejected the request.
+    fn handle(&self, request: &Request) -> Result<Option<Reply>, ApiError>;
+}
+
 /// The dispatcher: the open sessions and the services behind them.
 pub struct Api {
     dirs: AppDirs,
@@ -263,6 +277,8 @@ pub struct Api {
     speech: Arc<concat_speech::Speech>,
     /// The one-at-a-time slot reversed copies are written through.
     reversers: Arc<concat_host::Reversers>,
+    /// Optional bridge to a live GUI window for `marker.*` and `review.*`.
+    review_bridge: Option<Arc<dyn ReviewWindowBridge>>,
 }
 
 /// A way to stop the jobs of one [`Api`] from any thread, without waiting
@@ -331,7 +347,15 @@ impl Api {
             transcriber: Arc::new(concat_speech::Transcriber::new()),
             speech: Arc::new(concat_speech::Speech::new()),
             reversers: Arc::new(concat_host::Reversers::new()),
+            review_bridge: None,
         }
+    }
+
+    /// Registers a [`ReviewWindowBridge`] so `marker.*` and `review.*`
+    /// requests targeting a project held by [`Holder::Window`] can route
+    /// safely to the live window instead of failing with [`ErrorCode::Refused`].
+    pub fn with_review_bridge(&mut self, bridge: Arc<dyn ReviewWindowBridge>) {
+        self.review_bridge = Some(bridge);
     }
 
     /// The directories this API works under.
@@ -660,6 +684,84 @@ impl Api {
                 match output {
                     Some(output) => Ok(Reply::Written(self.frame(&path, time, &output, size)?)),
                     None => Ok(Reply::Picture(self.picture(&path, time, size)?)),
+                }
+            }
+            request @ (Request::MarkerList { .. }
+            | Request::MarkerAdd { .. }
+            | Request::MarkerUpdate { .. }
+            | Request::MarkerRemove { .. }
+            | Request::ReviewIngest { .. }
+            | Request::ReviewExport { .. }) => {
+                if let Some(bridge) = self.review_bridge.as_ref()
+                    && let Some(reply) = bridge.handle(&request)?
+                {
+                    return Ok(reply);
+                }
+                match request {
+                    Request::MarkerList { path, filter } => Ok(Reply::Markers(
+                        self.marker_list(&path, filter.unwrap_or_default())?,
+                    )),
+                    Request::MarkerAdd {
+                        path,
+                        at,
+                        len,
+                        name,
+                        color,
+                        tag,
+                        annotations,
+                    } => Ok(Reply::Marker(self.marker_add(
+                        &path,
+                        at,
+                        len,
+                        name,
+                        color,
+                        tag,
+                        annotations.unwrap_or_default(),
+                    )?)),
+                    Request::MarkerUpdate {
+                        path,
+                        marker,
+                        at,
+                        len,
+                        name,
+                        color,
+                        tag,
+                        resolved,
+                        annotations,
+                    } => Ok(Reply::Marker(self.marker_update(
+                        &path,
+                        &marker,
+                        at,
+                        len,
+                        name,
+                        color,
+                        tag,
+                        resolved,
+                        annotations,
+                    )?)),
+                    Request::MarkerRemove { path, marker } => {
+                        self.marker_remove(&path, &marker)?;
+                        Ok(Reply::Done(Done {}))
+                    }
+                    Request::ReviewIngest {
+                        video_path,
+                        source_ref,
+                        project_name,
+                    } => Ok(Reply::ReviewIngest(self.review_ingest(
+                        &video_path,
+                        source_ref.as_deref(),
+                        project_name.as_deref(),
+                    )?)),
+                    Request::ReviewExport {
+                        path,
+                        out_dir,
+                        only_open,
+                    } => Ok(Reply::ReviewExport(self.review_export(
+                        &path,
+                        out_dir.as_deref(),
+                        only_open.unwrap_or(true),
+                    )?)),
+                    _ => unreachable!(),
                 }
             }
         }
@@ -1939,6 +2041,425 @@ impl Api {
                 title.clip
             })
             .collect())
+    }
+
+    /// [`Request::MarkerList`].
+    pub fn marker_list(
+        &self,
+        path: &str,
+        filter: MarkerFilter,
+    ) -> Result<Vec<MarkerInfo>, ApiError> {
+        let session = self.session(path)?;
+        let doc = session.document();
+        let showing = doc
+            .view
+            .showing
+            .ok_or_else(|| ApiError::invalid("project has no active timeline"))?;
+        let seq = doc
+            .sequences
+            .get(showing)
+            .ok_or_else(|| ApiError::invalid("active timeline not found"))?;
+        let mut markers: Vec<&dm::Marker> = seq
+            .markers
+            .iter()
+            .filter_map(dm::Entry::known)
+            .filter(|m| match filter {
+                MarkerFilter::Open => !m.resolved,
+                MarkerFilter::Resolved => m.resolved,
+                MarkerFilter::All => true,
+            })
+            .collect();
+        markers.sort_by_key(|m| m.at);
+        Ok(markers.into_iter().map(MarkerInfo::of).collect())
+    }
+
+    /// [`Request::MarkerAdd`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn marker_add(
+        &mut self,
+        path: &str,
+        at: f64,
+        len: Option<f64>,
+        name: String,
+        color: Option<String>,
+        tag: Option<ReviewTag>,
+        annotations: Vec<FrameAnnotation>,
+    ) -> Result<MarkerInfo, ApiError> {
+        let at_tick = wire::floored_tick(at, "at").map_err(ApiError::invalid)?;
+        let len_dur = match len {
+            Some(seconds) => wire::floored_dur(seconds, "len").map_err(ApiError::invalid)?,
+            None => concat_doc::TickDur::ZERO,
+        };
+        let color = color
+            .as_deref()
+            .map(wire::parse_color)
+            .transpose()
+            .map_err(ApiError::invalid)?;
+        let tag = tag.as_ref().map(ReviewTag::doc);
+        let annotations = annotations
+            .iter()
+            .map(FrameAnnotation::doc)
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(ApiError::invalid)?;
+        let sequence = self
+            .session(path)?
+            .showing()
+            .ok_or_else(|| ApiError::invalid("project has no active timeline"))?;
+        let session = self.session_mut(path)?;
+        let change = session
+            .apply(&DocCommand::MarkerAdd {
+                sequence,
+                at: at_tick,
+                len: len_dur,
+                name,
+                color,
+                tag,
+                annotations,
+            })
+            .map_err(refused)?;
+        let created_id = change
+            .applied
+            .created
+            .and_then(|any| any.typed::<dm::MarkerId>())
+            .ok_or_else(|| ApiError::failed("marker creation did not return a marker id"))?;
+        let doc = session.document();
+        let seq = doc
+            .sequences
+            .get(sequence)
+            .ok_or_else(|| ApiError::failed("active timeline disappeared"))?;
+        let marker = seq
+            .markers
+            .iter()
+            .filter_map(dm::Entry::known)
+            .find(|m| m.id == created_id)
+            .ok_or_else(|| ApiError::failed("created marker not found"))?;
+        Ok(MarkerInfo::of(marker))
+    }
+
+    /// [`Request::MarkerUpdate`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn marker_update(
+        &mut self,
+        path: &str,
+        marker: &str,
+        at: Option<f64>,
+        len: Option<f64>,
+        name: Option<String>,
+        color: Option<Option<String>>,
+        tag: Option<Option<ReviewTag>>,
+        resolved: Option<bool>,
+        annotations: Option<Vec<FrameAnnotation>>,
+    ) -> Result<MarkerInfo, ApiError> {
+        let marker_id: dm::MarkerId = marker
+            .parse()
+            .map_err(|error| ApiError::invalid(format!("{marker:?} is no marker id: {error}")))?;
+        let at_tick = at
+            .map(|seconds| wire::floored_tick(seconds, "at"))
+            .transpose()
+            .map_err(ApiError::invalid)?;
+        let len_dur = len
+            .map(|seconds| wire::floored_dur(seconds, "len"))
+            .transpose()
+            .map_err(ApiError::invalid)?;
+        let color = match color {
+            Some(Some(hex)) => Some(Some(wire::parse_color(&hex).map_err(ApiError::invalid)?)),
+            Some(None) => Some(None),
+            None => None,
+        };
+        let tag = tag.map(|opt| opt.as_ref().map(ReviewTag::doc));
+        let annotations = annotations
+            .map(|list| {
+                list.iter()
+                    .map(FrameAnnotation::doc)
+                    .collect::<Result<Vec<_>, _>>()
+            })
+            .transpose()
+            .map_err(ApiError::invalid)?;
+        let sequence = self
+            .session(path)?
+            .showing()
+            .ok_or_else(|| ApiError::invalid("project has no active timeline"))?;
+        let session = self.session_mut(path)?;
+        session
+            .apply(&DocCommand::MarkerUpdate {
+                sequence,
+                marker: marker_id,
+                at: at_tick,
+                len: len_dur,
+                name,
+                color,
+                tag,
+                resolved,
+                annotations,
+            })
+            .map_err(refused)?;
+        let doc = session.document();
+        let seq = doc
+            .sequences
+            .get(sequence)
+            .ok_or_else(|| ApiError::failed("active timeline disappeared"))?;
+        let updated = seq
+            .markers
+            .iter()
+            .filter_map(dm::Entry::known)
+            .find(|m| m.id == marker_id)
+            .ok_or_else(|| ApiError::failed("updated marker not found"))?;
+        Ok(MarkerInfo::of(updated))
+    }
+
+    /// [`Request::MarkerRemove`].
+    pub fn marker_remove(&mut self, path: &str, marker: &str) -> Result<(), ApiError> {
+        let marker_id: dm::MarkerId = marker
+            .parse()
+            .map_err(|error| ApiError::invalid(format!("{marker:?} is no marker id: {error}")))?;
+        let sequence = self
+            .session(path)?
+            .showing()
+            .ok_or_else(|| ApiError::invalid("project has no active timeline"))?;
+        self.session_mut(path)?
+            .apply(&DocCommand::MarkerRemove {
+                sequence,
+                marker: marker_id,
+            })
+            .map_err(refused)?;
+        Ok(())
+    }
+
+    /// [`Request::ReviewIngest`].
+    pub fn review_ingest(
+        &mut self,
+        video_path: &str,
+        source_ref: Option<&str>,
+        project_name: Option<&str>,
+    ) -> Result<ReviewIngestResult, ApiError> {
+        let probe = media::probe(video_path).map_err(ApiError::failed)?;
+        let new_media = probe.to_new_media();
+        let stem = Path::new(video_path)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or("review");
+        let name = project_name
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(stem);
+
+        // 1. Find an existing review project (already open or in recents).
+        let mut matched_path: Option<String> = None;
+        for session in self.sessions.values() {
+            let doc = session.document();
+            let seq_matches = source_ref.is_some_and(|want| {
+                doc.sequences
+                    .iter()
+                    .any(|(_, seq)| seq.source_ref.as_deref() == Some(want))
+            });
+            let name_matches = source_ref.is_none()
+                && Path::new(session.path())
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.eq_ignore_ascii_case(name));
+            if seq_matches || name_matches {
+                matched_path = Some(session.path().to_owned());
+                break;
+            }
+        }
+        if matched_path.is_none() {
+            for info in projects::list(&self.dirs.config) {
+                let matches = if let Some(want) = source_ref {
+                    let manifest = projects::manifest_path(Path::new(&info.path));
+                    std::fs::read(&manifest)
+                        .ok()
+                        .and_then(|bytes| concat_doc::file::read(&bytes).ok())
+                        .is_some_and(|opened| {
+                            opened
+                                .document
+                                .sequences
+                                .iter()
+                                .any(|(_, seq)| seq.source_ref.as_deref() == Some(want))
+                        })
+                } else {
+                    info.name.eq_ignore_ascii_case(name)
+                };
+                if matches {
+                    self.open(&info.path)?;
+                    matched_path = Some(info.path);
+                    break;
+                }
+            }
+        }
+
+        let (project_path, created) = if let Some(existing) = matched_path {
+            (existing, false)
+        } else {
+            let reviews_dir = self.dirs.data.join("reviews");
+            std::fs::create_dir_all(&reviews_dir).map_err(|e| ApiError::failed(e.to_string()))?;
+            let location = reviews_dir.to_string_lossy().into_owned();
+            self.writable(&location)?;
+            let (width, height) = new_media
+                .size
+                .map_or((1920, 1080), |s| (s.width.get(), s.height.get()));
+            let (rate_num, rate_den) = new_media
+                .rate
+                .map_or((30, 1), |r| (i64::from(r.num()), i64::from(r.den())));
+            let info = projects::create(
+                &location,
+                name,
+                width,
+                height,
+                rate_num,
+                rate_den,
+                [0, 0, 0, 255],
+            )
+            .map_err(ApiError::failed)?;
+            let created_path = info.path.clone();
+            self.adopt(info)?;
+            (created_path, true)
+        };
+
+        let sequence = self
+            .session(&project_path)?
+            .showing()
+            .ok_or_else(|| ApiError::invalid("review project has no active timeline"))?;
+
+        // 2. Replace existing main-lane media clip in place, or import and add.
+        let existing_clip: Option<ItemId> = {
+            let doc = self.session(&project_path)?.document();
+            doc.lanes.index().of(sequence).find_map(|(lane_id, _)| {
+                doc.items
+                    .index()
+                    .on_lane(lane_id)
+                    .find_map(|(item_id, _, _)| {
+                        let item = doc.items.get(item_id)?;
+                        matches!(item.content, dm::Content::Media(_)).then_some(item_id)
+                    })
+            })
+        };
+
+        let (media_id, clip_id) = if let Some(clip) = existing_clip {
+            let session = self.session_mut(&project_path)?;
+            session
+                .apply(&DocCommand::ReplaceClipMedia {
+                    item: clip,
+                    file: new_media,
+                    enhanced: false,
+                    copy_start: concat_doc::TickDur::ZERO,
+                    source_start: Some(concat_doc::Tick::ZERO),
+                })
+                .map_err(refused)?;
+            let doc = session.document();
+            let media_id = doc
+                .items
+                .get(clip)
+                .and_then(|item| match &item.content {
+                    dm::Content::Media(cut) => Some(cut.media.to_string()),
+                    _ => None,
+                })
+                .unwrap_or_default();
+            (media_id, clip.to_string())
+        } else {
+            let session = self.session_mut(&project_path)?;
+            let media_change = session
+                .apply(&DocCommand::AddMedia { media: new_media })
+                .map_err(refused)?;
+            let media_id = media_change
+                .applied
+                .created
+                .and_then(|any| any.typed::<dm::MediaId>())
+                .ok_or_else(|| ApiError::failed("AddMedia did not return a media id"))?;
+            let clip_change = session
+                .apply(&DocCommand::AddClipAtFirstFree {
+                    media: media_id,
+                    start: concat_doc::Tick::ZERO,
+                })
+                .map_err(refused)?;
+            let clip_id = clip_change
+                .applied
+                .created
+                .and_then(|any| any.typed::<ItemId>())
+                .ok_or_else(|| ApiError::failed("AddClipAtFirstFree did not return a clip id"))?;
+            (media_id.to_string(), clip_id.to_string())
+        };
+
+        if let Some(src) = source_ref {
+            self.session_mut(&project_path)?
+                .apply(&DocCommand::SetSequenceSourceRef {
+                    sequence,
+                    source_ref: Some(src.to_owned()),
+                })
+                .map_err(refused)?;
+        }
+
+        self.save(&project_path, None)?;
+
+        let stored_source_ref = self
+            .session(&project_path)?
+            .document()
+            .sequences
+            .get(sequence)
+            .and_then(|seq| seq.source_ref.clone());
+
+        Ok(ReviewIngestResult {
+            project_path,
+            media_id,
+            clip_id,
+            created,
+            source_ref: stored_source_ref,
+        })
+    }
+
+    /// [`Request::ReviewExport`].
+    pub fn review_export(
+        &mut self,
+        path: &str,
+        out_dir: Option<&str>,
+        only_open: bool,
+    ) -> Result<ReviewExportResult, ApiError> {
+        let out_dir_path = match out_dir {
+            Some(dir) => {
+                self.writable(dir)?;
+                PathBuf::from(dir)
+            }
+            None => PathBuf::from(self.session(path)?.path()).join("review-bundle"),
+        };
+        let (sequence, video_path) = {
+            let session = self.session(path)?;
+            let doc = session.document();
+            let showing = doc
+                .view
+                .showing
+                .ok_or_else(|| ApiError::invalid("project has no active timeline"))?;
+            let seq = doc
+                .sequences
+                .get(showing)
+                .ok_or_else(|| ApiError::invalid("active timeline not found"))?
+                .clone();
+            let video_path = doc
+                .media
+                .iter()
+                .find(|(_, m)| m.kind == dm::MediaKind::Video)
+                .map(|(_, m)| PathBuf::from(&m.path));
+            (seq, video_path)
+        };
+        let report = concat_host::review::export_review_bundle(
+            &sequence,
+            video_path.as_deref(),
+            only_open,
+            &out_dir_path,
+            |tick| {
+                let time = tick.get() as f64 / concat_doc::TICKS_PER_SECOND as f64;
+                self.pixels(path, time, None).map_err(|e| e.message)
+            },
+        )
+        .map_err(ApiError::failed)?;
+        Ok(ReviewExportResult {
+            out_dir: report.out_dir.to_string_lossy().into_owned(),
+            json_path: report.json_path.to_string_lossy().into_owned(),
+            exported_markers: report.exported_markers,
+            frame_paths: report
+                .frame_paths
+                .into_iter()
+                .map(|p| p.to_string_lossy().into_owned())
+                .collect(),
+        })
     }
 
     fn session_mut(&mut self, path: &str) -> Result<&mut Session, ApiError> {

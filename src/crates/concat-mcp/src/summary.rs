@@ -84,10 +84,17 @@ fn timeline_of(doc: &Model, project: &Value) -> Value {
         .map(|(_, item)| item.start + item.len)
         .max()
         .map_or(0.0, |end| end.display_seconds());
-    json!({
+    let open_markers = sequence
+        .markers
+        .iter()
+        .filter_map(Entry::known)
+        .filter(|marker| !marker.resolved)
+        .count();
+    let mut out = json!({
         "id": showing.to_string(),
         "name": sequence.name,
         "duration": round(end, 3),
+        "openMarkers": open_markers,
         "tracks": lanes
             .iter()
             .enumerate()
@@ -97,7 +104,11 @@ fn timeline_of(doc: &Model, project: &Value) -> Value {
             .into_iter()
             .map(|(id, item)| clip_of(doc, project, id, item))
             .collect::<Vec<_>>(),
-    })
+    });
+    if let Some(source_ref) = &sequence.source_ref {
+        out["sourceRef"] = json!(source_ref);
+    }
+    out
 }
 
 fn track_of(index: usize, id: LaneId, lane: &Lane) -> Value {
