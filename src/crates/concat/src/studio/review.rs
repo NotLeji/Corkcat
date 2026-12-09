@@ -44,6 +44,51 @@ impl Default for ReviewState {
     }
 }
 
+/// Normalized hit radius (fraction of stage size) for the review eraser tool.
+const ERASE_RADIUS: f32 = 0.025;
+
+/// Shortest Euclidean distance from point `p` to line segment `a`..`b`.
+fn point_to_segment_dist(p: [f32; 2], a: [f32; 2], b: [f32; 2]) -> f32 {
+    let abx = b[0] - a[0];
+    let aby = b[1] - a[1];
+    let len_sq = abx * abx + aby * aby;
+    let t = if len_sq > 1e-12 {
+        (((p[0] - a[0]) * abx + (p[1] - a[1]) * aby) / len_sq).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let dx = p[0] - (a[0] + t * abx);
+    let dy = p[1] - (a[1] + t * aby);
+    (dx * dx + dy * dy).sqrt()
+}
+
+/// Returns `true` when `pt` falls within `radius` of `shape`'s stroke geometry.
+pub fn annotation_hit_test(shape: &AnnotationShape, pt: [f32; 2], radius: f32) -> bool {
+    match shape {
+        AnnotationShape::Freehand { points } => {
+            if points.is_empty() {
+                return false;
+            }
+            if points.len() == 1 {
+                return point_to_segment_dist(pt, points[0], points[0]) <= radius;
+            }
+            points
+                .windows(2)
+                .any(|seg| point_to_segment_dist(pt, seg[0], seg[1]) <= radius)
+        }
+        AnnotationShape::Rect { x, y, w, h } => {
+            let tl = [*x, *y];
+            let tr = [x + w, *y];
+            let br = [x + w, y + h];
+            let bl = [*x, y + h];
+            [(tl, tr), (tr, br), (br, bl), (bl, tl)]
+                .iter()
+                .any(|&(a, b)| point_to_segment_dist(pt, a, b) <= radius)
+        }
+        AnnotationShape::Arrow { from, to } => point_to_segment_dist(pt, *from, *to) <= radius,
+    }
+}
+
 /// Normalizes a stage pixel coordinate `(px, py)` inside `(rx, ry, rw, rh)`
 /// and clamps it into the `[0.0, 1.0]` unit square.
 pub fn clamp_stage_point(px: f32, py: f32, rx: f32, ry: f32, rw: f32, rh: f32) -> [f32; 2] {
@@ -243,7 +288,8 @@ impl Studio {
             }
         }
 
-        let draft_commands = if self.review.draft_points.len() >= 2 {
+        let draft_commands =
+            if self.review.tool != "eraser" && self.review.draft_points.len() >= 2 {
             match self.review.tool.as_str() {
                 "rect" => {
                     let first = self.review.draft_points[0];
@@ -434,7 +480,46 @@ impl Studio {
         });
     }
 
-    /// Begins a new frame annotation stroke at normalized stage coordinates `(nx, ny)`.
+    /// Erases any frame annotations within [`ERASE_RADIUS`] of `pt` on markers
+    /// at the current playhead frame.
+    fn erase_annotations_at(&mut self, pt: [f32; 2]) {
+        let Some(sequence) = self.doc().view.showing else {
+            return;
+        };
+        let playhead_tick = doc_view::tick(f64::from(self.playhead));
+        let frame_ticks = self.frame_ticks();
+        let markers = self.active_markers();
+        for marker in markers
+            .into_iter()
+            .filter(|m| within_one_frame(playhead_tick, m.at, frame_ticks))
+        {
+            if marker.annotations.is_empty() {
+                continue;
+            }
+            let before = marker.annotations.len();
+            let kept: Vec<FrameAnnotation> = marker
+                .annotations
+                .into_iter()
+                .filter(|ann| !annotation_hit_test(&ann.shape, pt, ERASE_RADIUS))
+                .collect();
+            if kept.len() != before {
+                self.apply(Command::MarkerUpdate {
+                    sequence,
+                    marker: marker.id,
+                    at: None,
+                    len: None,
+                    name: None,
+                    color: None,
+                    tag: None,
+                    resolved: None,
+                    annotations: Some(kept),
+                });
+            }
+        }
+    }
+
+    /// Begins a new frame annotation stroke (or erases strokes when the eraser
+    /// tool is active) at normalized stage coordinates `(nx, ny)`.
     pub fn review_annotate_down(&mut self, nx: f32, ny: f32) {
         if !self.review.annotating || self.playing {
             return;
@@ -442,14 +527,21 @@ impl Studio {
         let pt = clamp_stage_point(nx, ny, 0.0, 0.0, 1.0, 1.0);
         self.review.draft_points.clear();
         self.review.draft_points.push(pt);
+        if self.review.tool == "eraser" {
+            self.erase_annotations_at(pt);
+        }
     }
 
-    /// Extends the active frame annotation stroke.
+    /// Extends the active frame annotation stroke (or erases along the drag).
     pub fn review_annotate_move(&mut self, nx: f32, ny: f32) {
         if !self.review.annotating || self.review.draft_points.is_empty() {
             return;
         }
         let pt = clamp_stage_point(nx, ny, 0.0, 0.0, 1.0, 1.0);
+        if self.review.tool == "eraser" {
+            self.erase_annotations_at(pt);
+            return;
+        }
         if let Some(&last) = self.review.draft_points.last() {
             let dx = pt[0] - last[0];
             let dy = pt[1] - last[1];
@@ -464,6 +556,10 @@ impl Studio {
     /// 1 frame) or creates a new marker at the playhead.
     pub fn review_annotate_up(&mut self, nx: f32, ny: f32) {
         if !self.review.annotating || self.review.draft_points.is_empty() {
+            return;
+        }
+        if self.review.tool == "eraser" {
+            self.review.draft_points.clear();
             return;
         }
         let end = clamp_stage_point(nx, ny, 0.0, 0.0, 1.0, 1.0);
@@ -1028,5 +1124,30 @@ mod tests {
         let far = Tick::new(frame * 13);
         assert!(within_one_frame(playhead, near, frame));
         assert!(!within_one_frame(playhead, far, frame));
+    }
+
+    #[test]
+    fn annotation_hit_test_matches_freehand_rect_and_arrow() {
+        let freehand = AnnotationShape::Freehand {
+            points: vec![[0.1, 0.1], [0.5, 0.1]],
+        };
+        assert!(annotation_hit_test(&freehand, [0.3, 0.11], 0.025));
+        assert!(!annotation_hit_test(&freehand, [0.3, 0.2], 0.025));
+
+        let rect = AnnotationShape::Rect {
+            x: 0.2,
+            y: 0.2,
+            w: 0.4,
+            h: 0.3,
+        };
+        assert!(annotation_hit_test(&rect, [0.2, 0.35], 0.025));
+        assert!(!annotation_hit_test(&rect, [0.4, 0.35], 0.025));
+
+        let arrow = AnnotationShape::Arrow {
+            from: [0.1, 0.8],
+            to: [0.9, 0.8],
+        };
+        assert!(annotation_hit_test(&arrow, [0.5, 0.81], 0.025));
+        assert!(!annotation_hit_test(&arrow, [0.5, 0.5], 0.025));
     }
 }
