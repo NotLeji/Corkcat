@@ -1198,6 +1198,27 @@ mod tests {
                 "preview_frame",
                 json!({ "path": "/tmp/Cut", "time": 1.5, "width": 320, "height": 180 }),
             ),
+            (
+                "marker_list",
+                json!({ "path": "/tmp/Cut", "filter": "open" }),
+            ),
+            (
+                "marker_add",
+                json!({ "path": "/tmp/Cut", "at": 1.5, "name": "Check timing", "tag": "timing" }),
+            ),
+            (
+                "marker_update",
+                json!({ "path": "/tmp/Cut", "marker": "m1", "resolved": true }),
+            ),
+            ("marker_remove", json!({ "path": "/tmp/Cut", "marker": "m1" })),
+            (
+                "review_ingest",
+                json!({ "videoPath": "/tmp/render.mp4", "sourceRef": "scenes/intro.html" }),
+            ),
+            (
+                "review_export",
+                json!({ "path": "/tmp/Cut", "onlyOpen": true }),
+            ),
         ]
     }
 
