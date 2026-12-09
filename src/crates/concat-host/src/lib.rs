@@ -62,6 +62,7 @@ mod test_doc;
 pub mod titles;
 pub mod updates;
 pub mod voices;
+pub mod watch;
 
 pub use brush::{Brushes, RegionRequest};
 pub use cutout::{AnalyseRequest, Cutouts};
