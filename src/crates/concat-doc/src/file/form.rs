@@ -29,16 +29,16 @@ use std::num::NonZeroU32;
 
 use crate::id::TypedId;
 use crate::model::{
-    Animated, Background, BeatMarks, Blend, BrushTool, CaptionLook, Color, ColorRange, ColorSpace,
-    Content, Cover, Crop, CutIn, Cutout, CutoutMode, Derived, Ease, Effect, EffectId, Enhanced,
-    Entry, Font, Frame, Gradient, GraphFault, Heard, HeldId, Item, ItemId, Key, Lane, LaneId,
-    LineHead, Link, LinkKind, Loop, Marker, MarkerId, Mask, MaskId, MaskMode, MaskShape,
-    MaskSource, Media, MediaCut, MediaId, MediaKind, MediaOrigin, Motion, Move, Nest, OrderKey,
-    Param, Picture, Raw, Residual, Sequence, SequenceId, ShapeKind, ShapeShadow, ShapeStyle, Size,
-    Sound, SoundStream, Speed, SpeedGraph, SpeedPoint, Stabilize, Stroke, StrokeAlign, StrokeDash,
-    Subject, Take, TextAlign, TextCase, TextRun, TimeCurve, TimeMap, TimePoint, TimedWord, Title,
-    VarietyOrder, VoiceKind, VoiceMix, WordLook, WordLooks, WordMotion, WordMotionKind,
-    WordVariety,
+    Animated, AnnotationShape, Background, BeatMarks, Blend, BrushTool, CaptionLook, Color,
+    ColorRange, ColorSpace, Content, Cover, Crop, CutIn, Cutout, CutoutMode, Derived, Ease, Effect,
+    EffectId, Enhanced, Entry, Font, Frame, FrameAnnotation, Gradient, GraphFault, Heard, HeldId,
+    Item, ItemId, Key, Lane, LaneId, LineHead, Link, LinkKind, Loop, Marker, MarkerId, Mask,
+    MaskId, MaskMode, MaskShape, MaskSource, Media, MediaCut, MediaId, MediaKind, MediaOrigin,
+    Motion, Move, Nest, OrderKey, Param, Picture, Raw, Residual, ReviewTag, Sequence, SequenceId,
+    ShapeKind, ShapeShadow, ShapeStyle, Size, Sound, SoundStream, Speed, SpeedGraph, SpeedPoint,
+    Stabilize, Stroke, StrokeAlign, StrokeDash, Subject, Take, TextAlign, TextCase, TextRun,
+    TimeCurve, TimeMap, TimePoint, TimedWord, Title, VarietyOrder, VoiceKind, VoiceMix, WordLook,
+    WordLooks, WordMotion, WordMotionKind, WordVariety,
 };
 use crate::time::{Rate, Tick, TickDur, TickLen};
 
@@ -197,6 +197,35 @@ impl Form for f64 {
         match node.text.parse::<f64>() {
             Ok(value) if value.is_finite() => Ok(value),
             _ => wrong("is too large to hold"),
+        }
+    }
+}
+
+impl Form for f32 {
+    fn put<'d>(&'d self, out: &mut Out<'d>) {
+        out.float(f64::from(*self));
+    }
+    fn get(node: &Node<'_>, cx: &mut Cx) -> R<Self> {
+        let value = f64::get(node, cx)? as f32;
+        if value.is_finite() {
+            Ok(value)
+        } else {
+            wrong("is too large to hold")
+        }
+    }
+}
+
+impl Form for [f32; 2] {
+    fn put<'d>(&'d self, out: &mut Out<'d>) {
+        out.list(self, |out, value| out.float(f64::from(*value)));
+    }
+    fn get(node: &Node<'_>, cx: &mut Cx) -> R<Self> {
+        match array(node)? {
+            [a, b] => Ok([
+                f32::get(a, cx).map_err(|bad| bad.at("1"))?,
+                f32::get(b, cx).map_err(|bad| bad.at("2"))?,
+            ]),
+            _ => wrong("is not a pair of numbers"),
         }
     }
 }
@@ -1362,6 +1391,141 @@ impl Form for Mask {
     }
 }
 
+impl Form for ReviewTag {
+    fn put<'d>(&'d self, out: &mut Out<'d>) {
+        match self {
+            ReviewTag::Fix => out.string("fix"),
+            ReviewTag::Timing => out.string("timing"),
+            ReviewTag::Visual => out.string("visual"),
+            ReviewTag::Audio => out.string("audio"),
+            ReviewTag::Custom(name) => put_choice(out, "custom", |out| name.put(out)),
+        }
+    }
+    fn get(node: &Node<'_>, cx: &mut Cx) -> R<Self> {
+        if let Some(tag) = node.str() {
+            return match tag {
+                "fix" => Ok(ReviewTag::Fix),
+                "timing" => Ok(ReviewTag::Timing),
+                "visual" => Ok(ReviewTag::Visual),
+                "audio" => Ok(ReviewTag::Audio),
+                _ => wrong("is not a review tag"),
+            };
+        }
+        match choice(node) {
+            Some(("custom", value)) => Ok(ReviewTag::Custom(String::get(value, cx)?)),
+            _ => wrong("is not a review tag"),
+        }
+    }
+}
+
+impl Form for AnnotationShape {
+    fn put<'d>(&'d self, out: &mut Out<'d>) {
+        match self {
+            AnnotationShape::Freehand { points } => put_choice(out, "freehand", |out| {
+                let mut obj = out.open();
+                always(out, &mut obj, "points", points);
+                out.close(obj);
+            }),
+            AnnotationShape::Rect { x, y, w, h } => put_choice(out, "rect", |out| {
+                let mut obj = out.open();
+                always(out, &mut obj, "x", x);
+                always(out, &mut obj, "y", y);
+                always(out, &mut obj, "w", w);
+                always(out, &mut obj, "h", h);
+                out.close(obj);
+            }),
+            AnnotationShape::Arrow { from, to } => put_choice(out, "arrow", |out| {
+                let mut obj = out.open();
+                always(out, &mut obj, "from", from);
+                always(out, &mut obj, "to", to);
+                out.close(obj);
+            }),
+        }
+    }
+    fn get(node: &Node<'_>, cx: &mut Cx) -> R<Self> {
+        match choice(node) {
+            Some(("freehand", value)) => {
+                let mut points = None;
+                fields(value, cx, |key, node, cx| {
+                    match key {
+                        "points" => points = Some(Vec::<[f32; 2]>::get(node, cx)?),
+                        _ => return Ok(false),
+                    }
+                    Ok(true)
+                })?;
+                Ok(AnnotationShape::Freehand {
+                    points: need(points, "points")?,
+                })
+            }
+            Some(("rect", value)) => {
+                let (mut x, mut y, mut w, mut h) = (None, None, None, None);
+                fields(value, cx, |key, node, cx| {
+                    match key {
+                        "x" => x = Some(f32::get(node, cx)?),
+                        "y" => y = Some(f32::get(node, cx)?),
+                        "w" => w = Some(f32::get(node, cx)?),
+                        "h" => h = Some(f32::get(node, cx)?),
+                        _ => return Ok(false),
+                    }
+                    Ok(true)
+                })?;
+                Ok(AnnotationShape::Rect {
+                    x: need(x, "x")?,
+                    y: need(y, "y")?,
+                    w: need(w, "w")?,
+                    h: need(h, "h")?,
+                })
+            }
+            Some(("arrow", value)) => {
+                let (mut from, mut to) = (None, None);
+                fields(value, cx, |key, node, cx| {
+                    match key {
+                        "from" => from = Some(<[f32; 2]>::get(node, cx)?),
+                        "to" => to = Some(<[f32; 2]>::get(node, cx)?),
+                        _ => return Ok(false),
+                    }
+                    Ok(true)
+                })?;
+                Ok(AnnotationShape::Arrow {
+                    from: need(from, "from")?,
+                    to: need(to, "to")?,
+                })
+            }
+            _ => wrong("is not an annotation shape"),
+        }
+    }
+}
+
+impl Form for FrameAnnotation {
+    fn put<'d>(&'d self, out: &mut Out<'d>) {
+        let mut obj = out.open();
+        always(out, &mut obj, "shape", &self.shape);
+        always(out, &mut obj, "color", &self.color);
+        always(out, &mut obj, "width", &self.width);
+        field(out, &mut obj, "label", &self.label, &None);
+        out.close(obj);
+    }
+    fn get(node: &Node<'_>, cx: &mut Cx) -> R<Self> {
+        let (mut shape, mut color, mut width, mut label) = (None, None, None, None);
+        fields(node, cx, |key, node, cx| {
+            match key {
+                "shape" => shape = Some(AnnotationShape::get(node, cx)?),
+                "color" => color = Some(Color::get(node, cx)?),
+                "width" => width = Some(f32::get(node, cx)?),
+                "label" => label = Option::get(node, cx)?,
+                _ => return Ok(false),
+            }
+            Ok(true)
+        })?;
+        Ok(FrameAnnotation {
+            shape: need(shape, "shape")?,
+            color: need(color, "color")?,
+            width: need(width, "width")?,
+            label,
+        })
+    }
+}
+
 impl Form for Marker {
     fn put<'d>(&'d self, out: &mut Out<'d>) {
         let mut rec = out.record(&self.residual);
@@ -1370,11 +1534,21 @@ impl Form for Marker {
         field(out, &mut rec.obj, "len", &self.len, &TickDur::ZERO);
         field(out, &mut rec.obj, "name", &self.name, &String::new());
         field(out, &mut rec.obj, "color", &self.color, &None);
+        field(out, &mut rec.obj, "tag", &self.tag, &None);
+        field(out, &mut rec.obj, "resolved", &self.resolved, &false);
+        field(
+            out,
+            &mut rec.obj,
+            "annotations",
+            &self.annotations,
+            &Vec::new(),
+        );
         out.end(rec);
     }
     fn get(node: &Node<'_>, cx: &mut Cx) -> R<Self> {
         let (mut id, mut at) = (None, None);
         let (mut len, mut name, mut color) = (TickDur::ZERO, String::new(), None);
+        let (mut tag, mut resolved, mut annotations) = (None, false, Vec::new());
         let (own, derived) = record(node, cx, |key, node, cx| {
             match key {
                 "id" => id = Some(MarkerId::get(node, cx)?),
@@ -1382,6 +1556,9 @@ impl Form for Marker {
                 "len" => len = <TickDur as Form>::get(node, cx)?,
                 "name" => name = String::get(node, cx)?,
                 "color" => color = Option::get(node, cx)?,
+                "tag" => tag = Option::get(node, cx)?,
+                "resolved" => resolved = bool::get(node, cx)?,
+                "annotations" => annotations = Vec::get(node, cx)?,
                 _ => return Ok(false),
             }
             Ok(true)
@@ -1392,6 +1569,9 @@ impl Form for Marker {
             len,
             name,
             color,
+            tag,
+            resolved,
+            annotations,
             residual: Residual {
                 fields: own,
                 derived: None,
@@ -1511,11 +1691,13 @@ impl Form for Sequence {
         field(out, obj, "background", &self.background, &Background::None);
         field(out, obj, "linkage", &self.linkage, &true);
         entries_field(out, obj, "markers", &self.markers);
+        field(out, obj, "sourceRef", &self.source_ref, &None);
         out.end(rec);
     }
     fn get(node: &Node<'_>, cx: &mut Cx) -> R<Self> {
         let (mut name, mut frame) = (None, None);
-        let (mut background, mut linkage, mut markers) = (Background::None, true, Vec::new());
+        let (mut background, mut linkage, mut markers, mut source_ref) =
+            (Background::None, true, Vec::new(), None);
         let (own, derived) = record(node, cx, |key, node, cx| {
             match key {
                 "name" => name = Some(String::get(node, cx)?),
@@ -1523,6 +1705,7 @@ impl Form for Sequence {
                 "background" => background = Background::get(node, cx)?,
                 "linkage" => linkage = bool::get(node, cx)?,
                 "markers" => markers = get_entries(node, cx, "a marker")?,
+                "sourceRef" => source_ref = Option::get(node, cx)?,
                 _ => return Ok(false),
             }
             Ok(true)
@@ -1533,6 +1716,7 @@ impl Form for Sequence {
             background,
             linkage,
             markers,
+            source_ref,
             residual: Residual {
                 fields: own,
                 derived: None,

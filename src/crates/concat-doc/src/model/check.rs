@@ -453,6 +453,34 @@ impl<'a> Check<'a> {
                 self.end(id, "len", marker.at, marker.len);
             }
         }
+        for ann in &marker.annotations {
+            self.number(
+                id,
+                "annotation.width",
+                f64::from(ann.width),
+                Domain::Positive,
+            );
+            match &ann.shape {
+                crate::model::AnnotationShape::Freehand { points } => {
+                    for &[px, py] in points {
+                        self.number(id, "annotation.x", f64::from(px), Domain::Any);
+                        self.number(id, "annotation.y", f64::from(py), Domain::Any);
+                    }
+                }
+                crate::model::AnnotationShape::Rect { x, y, w, h } => {
+                    self.number(id, "annotation.x", f64::from(*x), Domain::Any);
+                    self.number(id, "annotation.y", f64::from(*y), Domain::Any);
+                    self.number(id, "annotation.w", f64::from(*w), Domain::Any);
+                    self.number(id, "annotation.h", f64::from(*h), Domain::Any);
+                }
+                crate::model::AnnotationShape::Arrow { from, to } => {
+                    self.number(id, "annotation.from.x", f64::from(from[0]), Domain::Any);
+                    self.number(id, "annotation.from.y", f64::from(from[1]), Domain::Any);
+                    self.number(id, "annotation.to.x", f64::from(to[0]), Domain::Any);
+                    self.number(id, "annotation.to.y", f64::from(to[1]), Domain::Any);
+                }
+            }
+        }
     }
 
     fn background(&mut self, id: AnyId, what: &'static str, background: &Background) {

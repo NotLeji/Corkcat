@@ -35,6 +35,8 @@ pub struct Sequence {
     pub linkage: bool,
     /// Markers on its timeline.
     pub markers: Vec<Entry<Marker>>,
+    /// Optional source file reference (e.g. Givemotion HTML composition path).
+    pub source_ref: Option<String>,
     /// Fields this build does not know.
     pub residual: Residual,
 }
@@ -49,6 +51,7 @@ impl Sequence {
             background: Background::None,
             linkage: true,
             markers: Vec::new(),
+            source_ref: None,
             residual: Residual::default(),
         }
     }
@@ -173,6 +176,108 @@ impl Lane {
     }
 }
 
+/// Category tag for a review marker.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum ReviewTag {
+    /// General defect to fix.
+    Fix,
+    /// Timing or pacing issue.
+    Timing,
+    /// Visual or layout defect.
+    Visual,
+    /// Audio or sync defect.
+    Audio,
+    /// User-defined review category.
+    Custom(String),
+}
+
+/// Vector geometry for a frame-space review annotation in normalized `[0.0..=1.0]` coordinates.
+#[derive(Clone, PartialEq, Debug)]
+pub enum AnnotationShape {
+    /// Freehand polyline stroke.
+    Freehand {
+        /// Normalized `[x, y]` sample points.
+        points: Vec<[f32; 2]>,
+    },
+    /// Axis-aligned rectangle.
+    Rect {
+        /// Left edge in `[0.0..=1.0]`.
+        x: f32,
+        /// Top edge in `[0.0..=1.0]`.
+        y: f32,
+        /// Width in `[0.0..=1.0]`.
+        w: f32,
+        /// Height in `[0.0..=1.0]`.
+        h: f32,
+    },
+    /// Directional arrow.
+    Arrow {
+        /// Tail `[x, y]`.
+        from: [f32; 2],
+        /// Head `[x, y]`.
+        to: [f32; 2],
+    },
+}
+
+/// A visual annotation attached to a review marker.
+#[derive(Clone, PartialEq, Debug)]
+pub struct FrameAnnotation {
+    /// Vector shape in normalized frame coordinates.
+    pub shape: AnnotationShape,
+    /// Stroke colour.
+    pub color: Color,
+    /// Normalized stroke width relative to frame size.
+    pub width: f32,
+    /// Optional short callout label.
+    pub label: Option<String>,
+}
+
+impl FrameAnnotation {
+    /// Bounding box `[x, y, w, h]` clamped to `[0.0, 1.0]`, ignoring non-finite coordinates.
+    pub fn normalized_bounds(&self) -> [f32; 4] {
+        let mut min_x = f32::INFINITY;
+        let mut min_y = f32::INFINITY;
+        let mut max_x = f32::NEG_INFINITY;
+        let mut max_y = f32::NEG_INFINITY;
+        let mut push = |px: f32, py: f32| {
+            if px.is_finite() && py.is_finite() {
+                let cx = px.clamp(0.0, 1.0);
+                let cy = py.clamp(0.0, 1.0);
+                min_x = min_x.min(cx);
+                min_y = min_y.min(cy);
+                max_x = max_x.max(cx);
+                max_y = max_y.max(cy);
+            }
+        };
+        match &self.shape {
+            AnnotationShape::Freehand { points } => {
+                for &[px, py] in points {
+                    push(px, py);
+                }
+            }
+            AnnotationShape::Rect { x, y, w, h } => {
+                if x.is_finite() && y.is_finite() && w.is_finite() && h.is_finite() {
+                    push(*x, *y);
+                    push(*x + *w, *y + *h);
+                }
+            }
+            AnnotationShape::Arrow { from, to } => {
+                push(from[0], from[1]);
+                push(to[0], to[1]);
+            }
+        }
+        if !min_x.is_finite() {
+            return [0.0; 4];
+        }
+        [
+            min_x,
+            min_y,
+            (max_x - min_x).clamp(0.0, 1.0),
+            (max_y - min_y).clamp(0.0, 1.0),
+        ]
+    }
+}
+
 /// A marked place or stretch: on a sequence's timeline, or on an item's
 /// content time.
 #[derive(Clone, PartialEq, Debug)]
@@ -187,6 +292,12 @@ pub struct Marker {
     pub name: String,
     /// Its colour, or the window's own.
     pub color: Option<Color>,
+    /// Optional review category tag.
+    pub tag: Option<ReviewTag>,
+    /// Whether this review marker has been resolved.
+    pub resolved: bool,
+    /// Visual frame-space annotations attached to this marker.
+    pub annotations: Vec<FrameAnnotation>,
     /// Fields this build does not know.
     pub residual: Residual,
 }
@@ -254,9 +365,33 @@ pub struct Held {
 
 impl Weigh for Sequence {
     fn weight(&self) -> usize {
+        let marker_extra: usize = self
+            .markers
+            .iter()
+            .filter_map(Entry::known)
+            .map(|m| {
+                m.name.len()
+                    + m.annotations
+                        .iter()
+                        .map(|a| {
+                            let pts = match &a.shape {
+                                AnnotationShape::Freehand { points } => {
+                                    points.len() * std::mem::size_of::<[f32; 2]>()
+                                }
+                                AnnotationShape::Rect { .. } | AnnotationShape::Arrow { .. } => 0,
+                            };
+                            std::mem::size_of::<FrameAnnotation>()
+                                + pts
+                                + a.label.as_ref().map_or(0, String::len)
+                        })
+                        .sum::<usize>()
+            })
+            .sum();
         std::mem::size_of::<Sequence>()
             + self.name.len()
+            + self.source_ref.as_ref().map_or(0, String::len)
             + self.markers.len() * (std::mem::size_of::<Marker>() + 16)
+            + marker_extra
             + self.residual.weight()
     }
 }

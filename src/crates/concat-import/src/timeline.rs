@@ -465,6 +465,9 @@ fn marker(build: &mut Build, value: &Value) -> Result<Option<Marker>, ImportErro
         len,
         name,
         color: colour,
+        tag: None,
+        resolved: false,
+        annotations: Vec::new(),
         residual: kept.residual(&mut build.words),
     }))
 }

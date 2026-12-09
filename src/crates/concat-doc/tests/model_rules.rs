@@ -1901,6 +1901,9 @@ fn a_negative_length_is_refused() {
             len: dur(-1.0),
             name: "Beat".into(),
             color: None,
+            tag: None,
+            resolved: false,
+            annotations: Vec::new(),
             residual: Residual::default(),
         };
         draft
@@ -2374,6 +2377,9 @@ fn an_effect_id_used_twice_is_refused() {
             len: TickDur::ZERO,
             name: "Here".into(),
             color: None,
+            tag: None,
+            resolved: false,
+            annotations: Vec::new(),
             residual: Residual::default(),
         };
         draft
@@ -2917,6 +2923,9 @@ fn clip_holding_everything(fx: &mut Fixture) -> ItemId {
             len: TickDur::ZERO,
             name: "Beat".into(),
             color: None,
+            tag: None,
+            resolved: false,
+            annotations: Vec::new(),
             residual: Residual::default(),
         }));
         item.sound.volume = Animated::fixed(0.4);
