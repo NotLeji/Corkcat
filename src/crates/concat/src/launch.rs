@@ -6,7 +6,7 @@
 use std::ffi::OsString;
 use std::path::PathBuf;
 
-const USAGE: &str = "usage: concat [--project <PROJECT_DIRECTORY> | --software | --mcp [auto|window|headless] | --schema | --version | --smoke | --smoke-export <CLIP> | --whisper-cpu]";
+const USAGE: &str = "usage: concat [--debug-log] [--project <PROJECT_DIRECTORY> | --review-ingest <VIDEO> [--source <SOURCE>] [--project <NAME>] | --software | --mcp [auto|window|headless] | --schema | --version | --smoke | --smoke-export <CLIP> | --whisper-cpu]";
 
 /// The flag the window starts its encoder helper with.
 pub const PROBE_ENCODERS: &str = concat_media::encode::apart::FLAG;
@@ -15,11 +15,31 @@ pub const PROBE_ENCODERS: &str = concat_media::encode::apart::FLAG;
 /// the job's name after it: see `concat_worker`.
 pub const WORKER: &str = concat_worker::FLAG;
 
+/// Parsed launch mode plus composable top-level flags.
+#[derive(Debug, PartialEq, Eq)]
+pub struct ParsedLaunch {
+    /// The action this run should execute.
+    pub launch: Launch,
+    /// When `true`, open the run's log at `debug` level.
+    pub debug_log: bool,
+}
+
 /// What one run of the binary was asked to do.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Launch {
     /// The window, on the launch screen or on the project it names.
     Normal(Option<PathBuf>),
+    /// Ingest a rendered video into a review project (forwarding to a running
+    /// window when available, or creating/updating headlessly and opening the
+    /// window on the review project).
+    ReviewIngest {
+        /// Rendered video file to ingest.
+        video: PathBuf,
+        /// Optional upstream source path (e.g. `composition.html`).
+        source: Option<PathBuf>,
+        /// Optional explicit project name.
+        project: Option<String>,
+    },
     /// The window on the launch screen, drawn in software from now on: what
     /// the Start menu's "Concat (safe graphics)" runs, for a driver that
     /// draws the window as coloured squares, where Settings' GPU switch
@@ -73,10 +93,26 @@ pub enum Launch {
 }
 
 /// No arguments preserves the launch screen; a project names its directory.
-pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Launch, String> {
-    let mut args = args.into_iter();
+pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<ParsedLaunch, String> {
+    let mut debug_log = false;
+    let mut rest: Vec<OsString> = Vec::new();
+    for arg in args {
+        if arg == "--debug-log" {
+            if debug_log {
+                return Err(USAGE.into());
+            }
+            debug_log = true;
+        } else {
+            rest.push(arg);
+        }
+    }
+
+    let mut args = rest.into_iter();
     let Some(option) = args.next() else {
-        return Ok(Launch::Normal(None));
+        return Ok(ParsedLaunch {
+            launch: Launch::Normal(None),
+            debug_log,
+        });
     };
     let launch = if option == "--version" {
         Launch::Version
@@ -118,13 +154,49 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Launch, String>
             .filter(|path| !path.is_empty() && path != "--project")
             .ok_or_else(|| "--project requires a project directory".to_string())?;
         Launch::Normal(Some(PathBuf::from(path)))
+    } else if option == "--review-ingest" {
+        let video = args
+            .next()
+            .filter(|path| !path.is_empty() && !path.to_string_lossy().starts_with("--"))
+            .ok_or_else(|| "--review-ingest requires a video file path".to_string())?;
+        let mut source: Option<PathBuf> = None;
+        let mut project: Option<String> = None;
+        while let Some(flag) = args.next() {
+            if flag == "--source" {
+                if source.is_some() {
+                    return Err(USAGE.into());
+                }
+                let val = args
+                    .next()
+                    .filter(|v| !v.is_empty())
+                    .ok_or_else(|| "--source requires a path".to_string())?;
+                source = Some(PathBuf::from(val));
+            } else if flag == "--project" {
+                if project.is_some() {
+                    return Err(USAGE.into());
+                }
+                let val = args
+                    .next()
+                    .and_then(|v| v.into_string().ok())
+                    .filter(|v| !v.is_empty())
+                    .ok_or_else(|| "--project requires a project name".to_string())?;
+                project = Some(val);
+            } else {
+                return Err(USAGE.into());
+            }
+        }
+        Launch::ReviewIngest {
+            video: PathBuf::from(video),
+            source,
+            project,
+        }
     } else {
         return Err(USAGE.into());
     };
     if args.next().is_some() {
         return Err(USAGE.into());
     }
-    Ok(launch)
+    Ok(ParsedLaunch { launch, debug_log })
 }
 
 #[cfg(test)]
@@ -132,7 +204,7 @@ mod tests {
     use super::*;
 
     fn parse_strs(args: &[&str]) -> Result<Launch, String> {
-        parse(args.iter().map(|arg| OsString::from(*arg)))
+        parse(args.iter().map(|arg| OsString::from(*arg))).map(|parsed| parsed.launch)
     }
 
     #[test]
@@ -221,13 +293,48 @@ mod tests {
         }
     }
 
+    #[test]
+    fn parses_review_ingest_and_debug_log_flags() {
+        let parsed = parse(
+            [
+                "--debug-log",
+                "--review-ingest",
+                "/tmp/out.mp4",
+                "--source",
+                "/tmp/comp.html",
+                "--project",
+                "demo",
+            ]
+            .into_iter()
+            .map(OsString::from),
+        )
+        .expect("valid args");
+        assert!(parsed.debug_log);
+        assert_eq!(
+            parsed.launch,
+            Launch::ReviewIngest {
+                video: PathBuf::from("/tmp/out.mp4"),
+                source: Some(PathBuf::from("/tmp/comp.html")),
+                project: Some("demo".into()),
+            }
+        );
+    }
+
+    #[test]
+    fn review_ingest_without_video_path_errors() {
+        let err = parse(["--review-ingest"].into_iter().map(OsString::from)).unwrap_err();
+        assert!(err.contains("--review-ingest"));
+    }
+
     #[cfg(unix)]
     #[test]
     fn preserves_non_unicode_paths_for_the_open_error_handler() {
         use std::os::unix::ffi::OsStringExt;
         let path = OsString::from_vec(vec![b'/', 0xff]);
         assert_eq!(
-            parse([OsString::from("--project"), path.clone()]).unwrap(),
+            parse([OsString::from("--project"), path.clone()])
+                .unwrap()
+                .launch,
             Launch::Normal(Some(PathBuf::from(path)))
         );
     }

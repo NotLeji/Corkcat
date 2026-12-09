@@ -119,13 +119,24 @@ const IMPORT_MEDIA_EXTENSIONS: &[&str] = &[
 /// warnings, a panic, the lines below - is written down in
 /// `<app data>/logs/` as well as said out loud. See `concat_host::logs`.
 pub fn open_logging(extra: Option<Box<dyn log::Log>>) {
+    open_logging_with_level(extra, None);
+}
+
+/// Opens this run's log file with an optional explicit [`log::LevelFilter`]
+/// override (for example `--debug-log`).
+pub fn open_logging_with_level(
+    extra: Option<Box<dyn log::Log>>,
+    level_override: Option<log::LevelFilter>,
+) {
     concat_host::crash::catch();
     concat_host::logs::catch_panics();
     let opened = match concat_host::AppDirs::locate() {
-        Ok(dirs) => concat_host::logs::open(&dirs, extra).map(|_| ()),
+        Ok(dirs) => concat_host::logs::open_with_level(&dirs, extra, level_override).map(|_| ()),
         // No directory at all: the facade still has to lead somewhere, or
         // every line disappears silently rather than loudly.
-        Err(error) => concat_host::logs::open_console(extra).and(Err(error)),
+        Err(error) => {
+            concat_host::logs::open_console_with_level(extra, level_override).and(Err(error))
+        }
     };
     if let Err(error) = opened {
         log::warn!(
