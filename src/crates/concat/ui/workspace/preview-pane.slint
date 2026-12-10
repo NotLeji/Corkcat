@@ -15,50 +15,6 @@ import { Review } from "review-pane.slint";
 import { ClipKind, StageGuideData, StageItemData } from "../timeline/model.slint";
 import { ContextMenu, MenuMetrics, MenuRow } from "../primitives/context-menu.slint";
 
-/// Compact icon-only vector button for review annotation controls.
-component AnnotateToolBtn inherits Rectangle {
-    in property <string> path-commands;
-    in property <string> label;
-    in property <bool> active: false;
-    in property <bool> enabled: true;
-    callback clicked();
-
-    width: 26px;
-    height: 26px;
-    border-radius: Theme.r;
-    background: root.active
-        ? Theme.accent
-        : (touch.has-hover && root.enabled ? Theme.field-hover : Theme.field);
-    border-width: 1px;
-    border-color: root.active ? Theme.accent : Theme.line;
-    opacity: root.enabled ? 1.0 : 0.45;
-
-    Path {
-        x: (parent.width - self.width) / 2;
-        y: (parent.height - self.height) / 2;
-        width: 14px;
-        height: 14px;
-        viewbox-width: 24;
-        viewbox-height: 24;
-        commands: root.path-commands;
-        stroke: root.active ? Theme.on-accent : Theme.fg;
-        stroke-width: 14px * 1.9 / 24;
-        stroke-line-cap: round;
-        stroke-line-join: round;
-    }
-
-    touch := TouchArea {
-        enabled: root.enabled;
-        mouse-cursor: root.enabled ? MouseCursor.pointer : MouseCursor.default;
-        clicked => { root.clicked(); }
-    }
-
-    Tip {
-        text: root.label;
-        active: touch.has-hover;
-    }
-}
-
 // The programme monitor: a header that says what the output is, a stage on a
 // sunken viewport, and a transport tray under it in three parts — timecode on
 // the leading edge, the buttons dead centre, the output and zoom pickers on
@@ -1160,7 +1116,7 @@ export component PreviewPane inherits Rectangle {
             }
 
             // Review annotations rendered over the paused stage (hidden during playback).
-            if !root.playing && (Review.annotating || Review.overlay-strokes.length > 0 || Review.draft-stroke-commands != ""): Rectangle {
+            if !root.playing: Rectangle {
                 x: stage.x;
                 y: stage.y;
                 width: stage.width;
@@ -1220,6 +1176,67 @@ export component PreviewPane inherits Rectangle {
                                 self.mouse-x / Math.max(1px, parent.width),
                                 self.mouse-y / Math.max(1px, parent.height),
                             );
+                        }
+                    }
+                }
+            }
+
+            // Compact Annotate toolbar pill over the paused stage.
+            if !root.playing && stage.width > 120px: Rectangle {
+                x: stage.x + stage.width - self.width - 8px;
+                y: stage.y + 8px;
+                width: ann-row.preferred-width;
+                height: 26px;
+                border-radius: 13px;
+                background: Theme.scrim;
+
+                ann-row := HorizontalLayout {
+                    padding-left: 8px;
+                    padding-right: 8px;
+                    spacing: 6px;
+
+                    Rectangle {
+                        width: ann-lbl.preferred-width + 10px;
+                        height: 20px;
+                        y: 3px;
+                        border-radius: 10px;
+                        background: Review.annotating ? Theme.accent : Colors.transparent;
+
+                        ann-lbl := Text {
+                            text: I18n.t("review.annotate");
+                            color: Review.annotating ? Theme.on-accent : Theme.on-scrim;
+                            font-size: Theme.fs-xs;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+
+                        TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { Review.toggle-annotating(); }
+                        }
+                    }
+
+                    if Review.annotating: HorizontalLayout {
+                        spacing: 4px;
+                        for tool-id in ["freehand", "rect", "arrow"]: Rectangle {
+                            width: 48px;
+                            height: 20px;
+                            y: 3px;
+                            border-radius: 10px;
+                            background: Review.annotate-tool == tool-id ? Theme.accent : Colors.transparent;
+
+                            Text {
+                                text: tool-id;
+                                color: Review.annotate-tool == tool-id ? Theme.on-accent : Theme.on-scrim;
+                                font-size: Theme.fs-xs;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+
+                            TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { Review.set-annotate-tool(tool-id); }
+                            }
                         }
                     }
                 }
@@ -1335,64 +1352,6 @@ export component PreviewPane inherits Rectangle {
             }
         }
 
-        // ── annotation tools strip (outside the video viewport) ──────────
-        if !root.playing && Review.annotating: Rectangle {
-            height: 34px;
-            background: Theme.panel;
-
-            Rectangle {
-                x: 0;
-                y: 0;
-                width: parent.width;
-                height: 1px;
-                background: Theme.line;
-            }
-
-            HorizontalLayout {
-                padding-left: 10px;
-                padding-right: 10px;
-                spacing: 6px;
-                alignment: end;
-
-                VerticalLayout {
-                    alignment: center;
-                    AnnotateToolBtn {
-                        path-commands: "M 3 17 C 6 9 10 9 12 14 C 14 19 18 19 21 7";
-                        label: "Freehand";
-                        active: Review.annotate-tool == "freehand";
-                        clicked => { Review.set-annotate-tool("freehand"); }
-                    }
-                }
-                VerticalLayout {
-                    alignment: center;
-                    AnnotateToolBtn {
-                        path-commands: "M 4 6 L 20 6 L 20 18 L 4 18 Z";
-                        label: "Rectangle";
-                        active: Review.annotate-tool == "rect";
-                        clicked => { Review.set-annotate-tool("rect"); }
-                    }
-                }
-                VerticalLayout {
-                    alignment: center;
-                    AnnotateToolBtn {
-                        path-commands: "M 5 19 L 19 5 M 11 5 L 19 5 L 19 13";
-                        label: "Arrow";
-                        active: Review.annotate-tool == "arrow";
-                        clicked => { Review.set-annotate-tool("arrow"); }
-                    }
-                }
-                VerticalLayout {
-                    alignment: center;
-                    AnnotateToolBtn {
-                        path-commands: "M 7 20 L 20 20 M 4 15 L 13 6 L 20 13 L 13 20 L 7 20 Z M 9 10 L 16 17";
-                        label: "Eraser";
-                        active: Review.annotate-tool == "eraser";
-                        clicked => { Review.set-annotate-tool("eraser"); }
-                    }
-                }
-            }
-        }
-
         // ── the transport ────────────────────────────────────────────────
         Rectangle {
             height: 46px;
@@ -1504,17 +1463,6 @@ export component PreviewPane inherits Rectangle {
                     horizontal-stretch: 1;
                     spacing: 6px;
                     alignment: end;
-
-                    if root.width >= 370px: VerticalLayout {
-                        alignment: center;
-                        AnnotateToolBtn {
-                            path-commands: "M 17 3 L 21 7 L 8 20 L 3 21 L 4 16 Z M 14 6 L 18 10";
-                            label: I18n.t("review.annotate");
-                            active: Review.annotating;
-                            enabled: !root.playing;
-                            clicked => { Review.toggle-annotating(); }
-                        }
-                    }
 
                     if root.width >= 536px: VerticalLayout {
                         alignment: center;
