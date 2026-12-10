@@ -288,8 +288,8 @@ impl Studio {
             }
         }
 
-        let draft_commands =
-            if self.review.tool != "eraser" && self.review.draft_points.len() >= 2 {
+        let draft_commands = if self.review.tool != "eraser" && self.review.draft_points.len() >= 2
+        {
             match self.review.tool.as_str() {
                 "rect" => {
                     let first = self.review.draft_points[0];
