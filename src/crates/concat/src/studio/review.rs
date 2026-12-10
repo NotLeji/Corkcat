@@ -4,6 +4,7 @@
 //! Review markers, preview frame annotations, live media reload, and window
 //! bridge handlers for `marker.*` and `review.*` RPCs.
 
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use concat_doc::model::{
@@ -152,6 +153,40 @@ pub fn annotation_to_svg_commands(shape: &AnnotationShape) -> String {
     }
 }
 
+/// Builds an [`AnnotationShape`] for the active drawing `tool` from normalized
+/// stage points. Returns `None` for non-drawing tools (e.g. `"eraser"`) or
+/// fewer than two points.
+pub fn build_annotation_shape(
+    tool: &str,
+    pts: &[[f32; 2]],
+    simplify: bool,
+) -> Option<AnnotationShape> {
+    if tool == "eraser" || pts.len() < 2 {
+        return None;
+    }
+    let first = *pts.first()?;
+    let last = *pts.last()?;
+    Some(match tool {
+        "rect" => AnnotationShape::Rect {
+            x: first[0].min(last[0]),
+            y: first[1].min(last[1]),
+            w: (last[0] - first[0]).abs(),
+            h: (last[1] - first[1]).abs(),
+        },
+        "arrow" => AnnotationShape::Arrow {
+            from: first,
+            to: last,
+        },
+        _ => AnnotationShape::Freehand {
+            points: if simplify {
+                simplify_freehand(pts, 0.002)
+            } else {
+                pts.to_vec()
+            },
+        },
+    })
+}
+
 fn points_to_svg(points: &[[f32; 2]]) -> String {
     if points.len() < 2 {
         return String::new();
@@ -161,9 +196,9 @@ fn points_to_svg(points: &[[f32; 2]]) -> String {
         let x = p[0].clamp(0.0, 1.0) * 1000.0;
         let y = p[1].clamp(0.0, 1.0) * 1000.0;
         if idx == 0 {
-            out.push_str(&format!("M {x:.1} {y:.1}"));
+            let _ = write!(out, "M {x:.1} {y:.1}");
         } else {
-            out.push_str(&format!(" L {x:.1} {y:.1}"));
+            let _ = write!(out, " L {x:.1} {y:.1}");
         }
     }
     out
@@ -290,31 +325,11 @@ impl Studio {
             }
         }
 
-        let draft_commands = if self.review.tool != "eraser" && self.review.draft_points.len() >= 2
-        {
-            match self.review.tool.as_str() {
-                "rect" => {
-                    let first = self.review.draft_points[0];
-                    let last = *self.review.draft_points.last().unwrap();
-                    let x = first[0].min(last[0]);
-                    let y = first[1].min(last[1]);
-                    let w = (last[0] - first[0]).abs();
-                    let h = (last[1] - first[1]).abs();
-                    annotation_to_svg_commands(&AnnotationShape::Rect { x, y, w, h })
-                }
-                "arrow" => {
-                    let first = self.review.draft_points[0];
-                    let last = *self.review.draft_points.last().unwrap();
-                    annotation_to_svg_commands(&AnnotationShape::Arrow {
-                        from: first,
-                        to: last,
-                    })
-                }
-                _ => points_to_svg(&self.review.draft_points),
-            }
-        } else {
-            String::new()
-        };
+        let draft_commands =
+            build_annotation_shape(&self.review.tool, &self.review.draft_points, false)
+                .as_ref()
+                .map(annotation_to_svg_commands)
+                .unwrap_or_default();
 
         let active_marker = find_nearby_marker(&markers, playhead_tick, frame_ticks)
             .and_then(|id| markers.iter().find(|m| m.id == id));
@@ -392,12 +407,34 @@ impl Studio {
         }
     }
 
+    fn active_sequence_and_marker(&self, id: &str) -> Option<(SequenceId, MarkerId)> {
+        let sequence = self.doc().view.showing?;
+        let marker_id = id.parse::<MarkerId>().ok()?;
+        Some((sequence, marker_id))
+    }
+
+    fn update_marker_annotations(
+        &mut self,
+        sequence: SequenceId,
+        marker: MarkerId,
+        annotations: Vec<FrameAnnotation>,
+    ) {
+        self.apply(Command::MarkerUpdate {
+            sequence,
+            marker,
+            at: None,
+            len: None,
+            name: None,
+            color: None,
+            tag: None,
+            resolved: None,
+            annotations: Some(annotations),
+        });
+    }
+
     /// Toggles the `resolved` flag on a marker.
     pub fn review_toggle_resolved(&mut self, id: &str) {
-        let Some(sequence) = self.doc().view.showing else {
-            return;
-        };
-        let Ok(marker_id) = id.parse::<MarkerId>() else {
+        let Some((sequence, marker_id)) = self.active_sequence_and_marker(id) else {
             return;
         };
         let Some(existing) = self
@@ -422,10 +459,7 @@ impl Studio {
 
     /// Updates a marker's note text.
     pub fn review_update_note(&mut self, id: &str, name: &str) {
-        let Some(sequence) = self.doc().view.showing else {
-            return;
-        };
-        let Ok(marker_id) = id.parse::<MarkerId>() else {
+        let Some((sequence, marker_id)) = self.active_sequence_and_marker(id) else {
             return;
         };
         self.apply(Command::MarkerUpdate {
@@ -443,10 +477,7 @@ impl Studio {
 
     /// Updates a marker's review tag.
     pub fn review_set_tag(&mut self, id: &str, tag: &str) {
-        let Some(sequence) = self.doc().view.showing else {
-            return;
-        };
-        let Ok(marker_id) = id.parse::<MarkerId>() else {
+        let Some((sequence, marker_id)) = self.active_sequence_and_marker(id) else {
             return;
         };
         self.apply(Command::MarkerUpdate {
@@ -464,10 +495,7 @@ impl Studio {
 
     /// Removes a marker by id.
     pub fn review_remove_marker(&mut self, id: &str) {
-        let Some(sequence) = self.doc().view.showing else {
-            return;
-        };
-        let Ok(marker_id) = id.parse::<MarkerId>() else {
+        let Some((sequence, marker_id)) = self.active_sequence_and_marker(id) else {
             return;
         };
         self.apply(Command::MarkerRemove {
@@ -481,23 +509,10 @@ impl Studio {
 
     /// Clears all annotations on a marker.
     pub fn review_clear_annotations(&mut self, id: &str) {
-        let Some(sequence) = self.doc().view.showing else {
+        let Some((sequence, marker_id)) = self.active_sequence_and_marker(id) else {
             return;
         };
-        let Ok(marker_id) = id.parse::<MarkerId>() else {
-            return;
-        };
-        self.apply(Command::MarkerUpdate {
-            sequence,
-            marker: marker_id,
-            at: None,
-            len: None,
-            name: None,
-            color: None,
-            tag: None,
-            resolved: None,
-            annotations: Some(Vec::new()),
-        });
+        self.update_marker_annotations(sequence, marker_id, Vec::new());
     }
 
     /// Creates or updates the review comment at the current playhead frame.
@@ -543,20 +558,9 @@ impl Studio {
             .into_iter()
             .filter(|m| within_one_frame(playhead_tick, m.at, frame_ticks))
         {
-            if marker.annotations.is_empty() {
-                continue;
+            if !marker.annotations.is_empty() {
+                self.update_marker_annotations(sequence, marker.id, Vec::new());
             }
-            self.apply(Command::MarkerUpdate {
-                sequence,
-                marker: marker.id,
-                at: None,
-                len: None,
-                name: None,
-                color: None,
-                tag: None,
-                resolved: None,
-                annotations: Some(Vec::new()),
-            });
         }
     }
 
@@ -583,17 +587,7 @@ impl Studio {
                 .filter(|ann| !annotation_hit_test(&ann.shape, pt, ERASE_RADIUS))
                 .collect();
             if kept.len() != before {
-                self.apply(Command::MarkerUpdate {
-                    sequence,
-                    marker: marker.id,
-                    at: None,
-                    len: None,
-                    name: None,
-                    color: None,
-                    tag: None,
-                    resolved: None,
-                    annotations: Some(kept),
-                });
+                self.update_marker_annotations(sequence, marker.id, kept);
             }
         }
     }
@@ -645,32 +639,8 @@ impl Studio {
         let end = clamp_stage_point(nx, ny, 0.0, 0.0, 1.0, 1.0);
         self.review.draft_points.push(end);
         let pts = std::mem::take(&mut self.review.draft_points);
-        if pts.len() < 2 {
+        let Some(shape) = build_annotation_shape(&self.review.tool, &pts, true) else {
             return;
-        }
-
-        let shape = match self.review.tool.as_str() {
-            "rect" => {
-                let first = pts[0];
-                let last = *pts.last().unwrap();
-                AnnotationShape::Rect {
-                    x: first[0].min(last[0]),
-                    y: first[1].min(last[1]),
-                    w: (last[0] - first[0]).abs(),
-                    h: (last[1] - first[1]).abs(),
-                }
-            }
-            "arrow" => {
-                let first = pts[0];
-                let last = *pts.last().unwrap();
-                AnnotationShape::Arrow {
-                    from: first,
-                    to: last,
-                }
-            }
-            _ => AnnotationShape::Freehand {
-                points: simplify_freehand(&pts, 0.002),
-            },
         };
 
         let ann = FrameAnnotation {
@@ -692,17 +662,7 @@ impl Studio {
                 .map(|m| m.annotations)
                 .unwrap_or_default();
             updated.push(ann);
-            self.apply(Command::MarkerUpdate {
-                sequence,
-                marker: near_id,
-                at: None,
-                len: None,
-                name: None,
-                color: None,
-                tag: None,
-                resolved: None,
-                annotations: Some(updated),
-            });
+            self.update_marker_annotations(sequence, near_id, updated);
             self.review.selected_id = Some(near_id.to_string());
         } else {
             let created = self.apply(Command::MarkerAdd {
@@ -1229,5 +1189,27 @@ mod tests {
         };
         assert!(annotation_hit_test(&arrow, [0.5, 0.81], 0.025));
         assert!(!annotation_hit_test(&arrow, [0.5, 0.5], 0.025));
+    }
+
+    #[test]
+    fn build_annotation_shape_handles_tools_and_short_inputs() {
+        assert!(build_annotation_shape("freehand", &[[0.1, 0.1]], false).is_none());
+        assert!(build_annotation_shape("eraser", &[[0.1, 0.1], [0.5, 0.5]], false).is_none());
+        assert_eq!(
+            build_annotation_shape("rect", &[[0.75, 0.625], [0.25, 0.125]], false),
+            Some(AnnotationShape::Rect {
+                x: 0.25,
+                y: 0.125,
+                w: 0.5,
+                h: 0.5,
+            })
+        );
+        assert_eq!(
+            build_annotation_shape("arrow", &[[0.1, 0.2], [0.8, 0.9]], false),
+            Some(AnnotationShape::Arrow {
+                from: [0.1, 0.2],
+                to: [0.8, 0.9],
+            })
+        );
     }
 }
