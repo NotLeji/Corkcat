@@ -1,0 +1,514 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 Jareer Abdullah
+
+import { I18n } from "../i18n.slint";
+import { Theme } from "../theme/theme.slint";
+import { Glyph, Icon } from "../icons.slint";
+import { Tip } from "../primitives/tooltip.slint";
+import { Pane, PaneHeader, PaneScroll } from "pane.slint";
+import { PaneKind, PaneSwitcher } from "pane-switcher.slint";
+
+/// One review marker row shown in the Review pane and on the timeline ruler.
+export struct ReviewMarkerItem {
+    id: string,
+    at: float,
+    len: float,
+    timecode: string,
+    name: string,
+    tag: string,
+    color: color,
+    resolved: bool,
+    annotation-count: int,
+}
+
+/// One vector draw-over stroke rendered in Slint's 0..1000 viewbox over the stage.
+export struct ReviewOverlayStroke {
+    commands: string,
+    color: color,
+    width: float,
+}
+
+export global Review {
+    in-out property <[ReviewMarkerItem]> markers;
+    in-out property <[ReviewMarkerItem]> all-markers;
+    in-out property <int> open-count: 0;
+    in-out property <int> resolved-count: 0;
+    in-out property <int> total-count: 0;
+    in-out property <string> filter: "open";
+    in-out property <string> selected-id: "";
+    in-out property <string> source-ref: "";
+    in-out property <bool> annotating: false;
+    in-out property <string> annotate-tool: "freehand";
+    in-out property <string> annotate-color: "#ff3b30";
+    in-out property <color> annotate-brush: #ff3b30;
+    in-out property <string> active-frame-marker-id: "";
+    in-out property <string> active-frame-note: "";
+    in-out property <string> active-frame-tag: "fix";
+    in-out property <int> active-frame-strokes: 0;
+    in-out property <[ReviewOverlayStroke]> overlay-strokes;
+    in-out property <string> draft-stroke-commands: "";
+    in-out property <string> status-text: "";
+
+    callback set-filter(filter: string);
+    callback add-marker-at-playhead(name: string, tag: string);
+    callback save-frame-comment(name: string, tag: string);
+    callback jump-to-marker(id: string);
+    callback toggle-resolved(id: string);
+    callback update-marker-note(id: string, name: string);
+    callback set-marker-tag(id: string, tag: string);
+    callback remove-marker(id: string);
+    callback clear-marker-annotations(id: string);
+    callback clear-active-frame-annotations();
+    callback toggle-annotating();
+    callback set-annotate-tool(tool: string);
+    callback set-annotate-color(hex: string);
+    callback export-bundle();
+    callback show-latest-log();
+    callback stage-annotate-down(x: float, y: float);
+    callback stage-annotate-move(x: float, y: float);
+    callback stage-annotate-up(x: float, y: float);
+}
+
+component FilterChip inherits Rectangle {
+    in property <string> label;
+    in property <bool> active;
+    callback clicked();
+
+    height: 24px;
+    horizontal-stretch: 1;
+    border-radius: Theme.r-sm;
+    background: root.active ? Theme.accent : (touch.has-hover ? Theme.field-hover : Theme.field);
+
+    Text {
+        text: root.label;
+        color: root.active ? Theme.on-accent : Theme.fg;
+        font-size: Theme.fs-sm;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component ReviewPane inherits Pane {
+    in property <int> pane-seat;
+    in property <bool> pane-removable;
+    callback pane-picked(kind: PaneKind);
+    callback pane-removed();
+
+    property <string> draft-note: "";
+    property <string> draft-tag: "fix";
+
+    PaneHeader {
+        title: I18n.t("review.title");
+
+        VerticalLayout {
+            alignment: center;
+            PaneSwitcher {
+                kind: PaneKind.review;
+                seat: root.pane-seat;
+                removable: root.pane-removable;
+                picked(kind) => { root.pane-picked(kind); }
+                removed => { root.pane-removed(); }
+            }
+        }
+    }
+
+    VerticalLayout {
+        vertical-stretch: 1;
+        padding: 10px;
+        spacing: 8px;
+
+        if Review.source-ref != "": Text {
+            text: Review.source-ref;
+            color: Theme.fg-muted;
+            font-size: Theme.fs-xs;
+            overflow: elide;
+        }
+
+        HorizontalLayout {
+            spacing: 4px;
+            FilterChip {
+                label: I18n.t("review.filterOpen") + " (" + Review.open-count + ")";
+                active: Review.filter == "open";
+                clicked => { Review.set-filter("open"); }
+            }
+            FilterChip {
+                label: I18n.t("review.filterResolved") + " (" + Review.resolved-count + ")";
+                active: Review.filter == "resolved";
+                clicked => { Review.set-filter("resolved"); }
+            }
+            FilterChip {
+                label: I18n.t("review.filterAll") + " (" + Review.total-count + ")";
+                active: Review.filter == "all";
+                clicked => { Review.set-filter("all"); }
+            }
+        }
+
+        HorizontalLayout {
+            spacing: 4px;
+            for tag-id in ["fix", "timing", "visual", "audio"]: Rectangle {
+                horizontal-stretch: 1;
+                height: 20px;
+                border-radius: Theme.r-sm;
+                background: root.draft-tag == tag-id
+                    ? Theme.accent
+                    : (tag-pick.has-hover ? Theme.field-hover : Theme.field);
+                border-width: 1px;
+                border-color: root.draft-tag == tag-id ? Theme.accent : Theme.line;
+
+                Text {
+                    text: tag-id;
+                    color: root.draft-tag == tag-id ? Theme.on-accent : Theme.fg-muted;
+                    font-size: Theme.fs-xs;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+
+                tag-pick := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.draft-tag = tag-id; }
+                }
+            }
+        }
+
+        HorizontalLayout {
+            spacing: 6px;
+            Rectangle {
+                horizontal-stretch: 1;
+                height: 28px;
+                border-radius: Theme.r-sm;
+                background: Theme.field;
+                border-width: 1px;
+                border-color: note-input.has-focus ? Theme.accent : Theme.line;
+
+                if root.draft-note == "": Text {
+                    x: 8px;
+                    y: 0;
+                    width: parent.width - 16px;
+                    height: parent.height;
+                    text: "Add comment at playhead...";
+                    color: Theme.fg-dim;
+                    font-size: Theme.fs-sm;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+
+                note-input := TextInput {
+                    x: 8px;
+                    y: 0;
+                    width: parent.width - 16px;
+                    height: parent.height;
+                    text <=> root.draft-note;
+                    color: Theme.fg;
+                    font-size: Theme.fs-sm;
+                    vertical-alignment: center;
+                    accepted => {
+                        if (root.draft-note != "") {
+                            Review.save-frame-comment(root.draft-note, root.draft-tag);
+                            root.draft-note = "";
+                        }
+                    }
+                }
+            }
+
+            Rectangle {
+                width: 28px;
+                height: 28px;
+                border-radius: Theme.r-sm;
+                background: add-touch.has-hover ? Theme.accent-hover : Theme.accent;
+
+                Path {
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    width: 14px;
+                    height: 14px;
+                    viewbox-width: 24;
+                    viewbox-height: 24;
+                    commands: "M 12 5 L 12 19 M 5 12 L 19 12";
+                    stroke: Theme.on-accent;
+                    stroke-width: 14px * 1.9 / 24;
+                    stroke-line-cap: round;
+                }
+
+                add-touch := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => {
+                        if (root.draft-note != "") {
+                            Review.save-frame-comment(root.draft-note, root.draft-tag);
+                            root.draft-note = "";
+                        } else {
+                            Review.add-marker-at-playhead("", root.draft-tag);
+                        }
+                    }
+                }
+
+                Tip {
+                    text: I18n.t("review.addMarker");
+                    active: add-touch.has-hover;
+                }
+            }
+        }
+
+        PaneScroll {
+            vertical-stretch: 1;
+
+            VerticalLayout {
+                spacing: 6px;
+                alignment: start;
+
+                if Review.markers.length == 0: Text {
+                    text: I18n.t("review.empty");
+                    color: Theme.fg-muted;
+                    font-size: Theme.fs-sm;
+                    wrap: word-wrap;
+                }
+
+                for item in Review.markers: Rectangle {
+                    border-radius: Theme.r-sm;
+                    background: item.id == Review.selected-id ? Theme.field-hover : Theme.field;
+                    border-width: 1px;
+                    border-color: item.id == Review.selected-id ? Theme.accent : Theme.line;
+
+                    VerticalLayout {
+                        padding: 8px;
+                        spacing: 6px;
+
+                        HorizontalLayout {
+                            spacing: 6px;
+
+                            VerticalLayout {
+                                alignment: center;
+                                Rectangle {
+                                    width: 8px;
+                                    height: 8px;
+                                    border-radius: 4px;
+                                    background: item.color;
+                                }
+                            }
+
+                            Rectangle {
+                                width: tc-lbl.preferred-width + 8px;
+                                height: 20px;
+                                border-radius: Theme.r-sm;
+                                background: tc-touch.has-hover ? Theme.raised : Colors.transparent;
+
+                                tc-lbl := Text {
+                                    text: item.timecode;
+                                    color: Theme.fg;
+                                    font-family: Theme.font-technical;
+                                    font-size: Theme.fs-xs;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+
+                                tc-touch := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { Review.jump-to-marker(item.id); }
+                                }
+                            }
+
+                            Rectangle {
+                                width: tag-lbl.preferred-width + 10px;
+                                height: 20px;
+                                border-radius: Theme.r-sm;
+                                background: tag-touch.has-hover ? Theme.raised : Theme.panel;
+                                border-width: 1px;
+                                border-color: Theme.line;
+
+                                tag-lbl := Text {
+                                    text: item.tag != "" ? item.tag : "tag";
+                                    color: Theme.fg-muted;
+                                    font-size: Theme.fs-xs;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+
+                                tag-touch := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => {
+                                        Review.set-marker-tag(
+                                            item.id,
+                                            item.tag == "fix" ? "timing"
+                                                : item.tag == "timing" ? "visual"
+                                                : item.tag == "visual" ? "audio"
+                                                : "fix",
+                                        );
+                                    }
+                                }
+
+                                Tip {
+                                    text: "Cycle tag";
+                                    active: tag-touch.has-hover;
+                                }
+                            }
+
+                            Rectangle {
+                                horizontal-stretch: 1;
+                            }
+
+                            if item.annotation-count > 0: Rectangle {
+                                width: 22px;
+                                height: 20px;
+                                border-radius: Theme.r-sm;
+                                background: clr-touch.has-hover ? Theme.raised : Colors.transparent;
+
+                                Path {
+                                    x: (parent.width - self.width) / 2;
+                                    y: (parent.height - self.height) / 2;
+                                    width: 12px;
+                                    height: 12px;
+                                    viewbox-width: 24;
+                                    viewbox-height: 24;
+                                    commands: "M 7 20 L 20 20 M 4 15 L 13 6 L 20 13 L 13 20 L 7 20 Z M 9 10 L 16 17";
+                                    stroke: Theme.fg-muted;
+                                    stroke-width: 12px * 1.9 / 24;
+                                    stroke-line-cap: round;
+                                    stroke-line-join: round;
+                                }
+
+                                clr-touch := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { Review.clear-marker-annotations(item.id); }
+                                }
+
+                                Tip {
+                                    text: "Clear drawings (" + item.annotation-count + ")";
+                                    active: clr-touch.has-hover;
+                                }
+                            }
+
+                            Rectangle {
+                                width: 22px;
+                                height: 20px;
+                                border-radius: Theme.r-sm;
+                                background: item.resolved ? Theme.accent : (res-touch.has-hover ? Theme.raised : Colors.transparent);
+
+                                Icon {
+                                    x: (parent.width - self.width) / 2;
+                                    y: (parent.height - self.height) / 2;
+                                    glyph: Glyph.check;
+                                    size: 12px;
+                                    tint: item.resolved ? Theme.on-accent : Theme.fg-muted;
+                                }
+
+                                res-touch := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { Review.toggle-resolved(item.id); }
+                                }
+
+                                Tip {
+                                    text: item.resolved ? "Reopen" : "Resolve";
+                                    active: res-touch.has-hover;
+                                }
+                            }
+
+                            Rectangle {
+                                width: 22px;
+                                height: 20px;
+                                border-radius: Theme.r-sm;
+                                background: del-touch.has-hover ? Theme.raised : Colors.transparent;
+
+                                Icon {
+                                    x: (parent.width - self.width) / 2;
+                                    y: (parent.height - self.height) / 2;
+                                    glyph: Glyph.close;
+                                    size: 12px;
+                                    tint: Theme.fg-muted;
+                                }
+
+                                del-touch := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { Review.remove-marker(item.id); }
+                                }
+
+                                Tip {
+                                    text: "Delete comment";
+                                    active: del-touch.has-hover;
+                                }
+                            }
+                        }
+
+                        Rectangle {
+                            height: 24px;
+                            border-radius: Theme.r-sm;
+                            background: card-edit.has-focus ? Theme.panel : Colors.transparent;
+                            border-width: card-edit.has-focus ? 1px : 0px;
+                            border-color: Theme.accent;
+
+                            card-edit := TextInput {
+                                x: 4px;
+                                y: 0;
+                                width: parent.width - 8px;
+                                height: parent.height;
+                                text: item.name;
+                                color: item.resolved ? Theme.fg-muted : Theme.fg;
+                                font-size: Theme.fs-sm;
+                                vertical-alignment: center;
+                                accepted => {
+                                    Review.update-marker-note(item.id, self.text);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if Review.status-text != "": Text {
+            text: Review.status-text;
+            color: Theme.fg-muted;
+            font-size: Theme.fs-xs;
+            wrap: word-wrap;
+        }
+
+        HorizontalLayout {
+            spacing: 6px;
+
+            Rectangle {
+                horizontal-stretch: 1;
+                height: 28px;
+                border-radius: Theme.r-sm;
+                background: exp-touch.has-hover ? Theme.accent-hover : Theme.accent;
+
+                Text {
+                    text: I18n.t("review.exportBundle");
+                    color: Theme.on-accent;
+                    font-size: Theme.fs-sm;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+
+                exp-touch := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { Review.export-bundle(); }
+                }
+            }
+
+            Rectangle {
+                width: 112px;
+                height: 28px;
+                border-radius: Theme.r-sm;
+                background: log-touch.has-hover ? Theme.field-hover : Theme.field;
+                border-width: 1px;
+                border-color: Theme.line;
+
+                Text {
+                    text: I18n.t("review.showLatestLog");
+                    color: Theme.fg;
+                    font-size: Theme.fs-sm;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+
+                log-touch := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { Review.show-latest-log(); }
+                }
+            }
+        }
+    }
+}

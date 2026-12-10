@@ -41,6 +41,8 @@ export enum PaneKind {
     keyframes,
     /// text to speech: a script, a voice, and the read
     speech,
+    /// review markers, frame annotations, and bundle export
+    review,
 }
 
 export global Panes {
@@ -63,6 +65,7 @@ export global Panes {
             : kind == PaneKind.inspector ? I18n.t("paneSwitcher.inspector")
             : kind == PaneKind.keyframes ? I18n.t("common.keyframes")
             : kind == PaneKind.speech ? I18n.t("speech.textToSpeech")
+            : kind == PaneKind.review ? I18n.t("review.title")
             : I18n.t("paneSwitcher.timeline");
     }
 
@@ -75,6 +78,7 @@ export global Panes {
             : kind == PaneKind.inspector ? "inspector"
             : kind == PaneKind.keyframes ? "keyframes"
             : kind == PaneKind.speech ? "speech"
+            : kind == PaneKind.review ? "review"
             : "timeline";
     }
 
@@ -88,6 +92,7 @@ export global Panes {
             : kind == PaneKind.inspector ? Glyph.settings
             : kind == PaneKind.keyframes ? Glyph.keyframe
             : kind == PaneKind.speech ? Glyph.volume
+            : kind == PaneKind.review ? Glyph.check
             : Glyph.rows;
     }
 }
@@ -405,6 +410,11 @@ export component PaneSwitcher inherits Rectangle {
                         chosen => { menu.close(); root.picked(PaneKind.speech); }
                     }
                     SwitchRow {
+                        kind: PaneKind.review;
+                        current: root.kind == PaneKind.review;
+                        chosen => { menu.close(); root.picked(PaneKind.review); }
+                    }
+                    SwitchRow {
                         kind: PaneKind.timeline;
                         current: root.kind == PaneKind.timeline;
                         chosen => { menu.close(); root.picked(PaneKind.timeline); }
@@ -433,9 +443,9 @@ export component AddPaneButton inherits Rectangle {
     callback added(kind: PaneKind);
 
     property <length> menu-w: 168px;
-    /// Six view rows and the surface's padding; held to the room under the
+    /// Seven view rows and the surface's padding; held to the room under the
     /// button the way the seat's own menu is.
-    property <length> list-h: 6 * 26px + 8px;
+    property <length> list-h: 7 * 26px + 8px;
     property <length> menu-h: Math.min(root.list-h, Math.max(3 * 26px + 8px,
         Panes.room-below(root.absolute-position.y + root.height + 4px)));
 
@@ -510,6 +520,10 @@ export component AddPaneButton inherits Rectangle {
                     SwitchRow {
                         kind: PaneKind.speech;
                         chosen => { menu.close(); root.added(PaneKind.speech); }
+                    }
+                    SwitchRow {
+                        kind: PaneKind.review;
+                        chosen => { menu.close(); root.added(PaneKind.review); }
                     }
                     SwitchRow {
                         kind: PaneKind.timeline;

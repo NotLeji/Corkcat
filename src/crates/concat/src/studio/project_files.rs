@@ -219,6 +219,7 @@ impl Studio {
                 self.ensure_stabilizers();
                 self.ensure_voices();
                 self.ensure_regions();
+                self.start_media_watcher();
 
                 // Effects this build no longer has, named once as the project
                 // opens: their links stay in the clips, marked not installed.
@@ -410,6 +411,7 @@ impl Studio {
     /// Lets the open project go, unsaved: what `close_project` does once
     /// the save has landed, and what quitting without saving does instead.
     pub(super) fn release_project(&mut self) {
+        self.stop_media_watcher();
         self.host.cutouts.cancel();
         self.host.stabilizers.cancel();
         self.host.enhancers.cancel();

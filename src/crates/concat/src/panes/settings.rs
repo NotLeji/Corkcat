@@ -33,6 +33,34 @@ use crate::panes::{Msg, server_edit};
 use crate::platform;
 use crate::prefs;
 use crate::studio::Studio;
+
+/// Bridges `marker.*` and `review.*` RPC calls from the embedded API server
+/// onto the Slint event-loop thread so callers can edit the open window's
+/// project live without closing it.
+struct WindowReviewBridge;
+
+impl concat_api::ReviewWindowBridge for WindowReviewBridge {
+    fn handle(
+        &self,
+        request: &concat_api::Request,
+    ) -> Result<Option<concat_api::Reply>, concat_api::ApiError> {
+        let req = request.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        if slint::invoke_from_event_loop(move || {
+            let mut result = Ok(None);
+            crate::host::Shell::with(|shell, app| {
+                result = shell.studio.borrow_mut().handle_review_rpc(&req);
+                shell.studio.borrow().publish(&app, &shell.models);
+            });
+            let _ = tx.send(result);
+        })
+        .is_err()
+        {
+            return Ok(None);
+        }
+        rx.recv().unwrap_or(Ok(None))
+    }
+}
 use crate::ui::{ModelData, SettingsData, ShortcutData};
 
 /// Everything that can happen to the settings sheet.
@@ -1015,6 +1043,7 @@ impl SettingsPane {
                     let mut api = concat_api::Api::new(events)?;
                     api.share_exporter(exporter);
                     api.share_open_projects(open_projects);
+                    api.with_review_bridge(Arc::new(WindowReviewBridge));
                     Ok(api)
                 })
             });

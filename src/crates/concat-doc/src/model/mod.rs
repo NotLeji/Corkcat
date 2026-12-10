@@ -252,7 +252,10 @@ pub use media::{
     BeatMarks, ColorRange, ColorSpace, Media, MediaKind, MediaOrigin, Size, SoundStream,
 };
 pub use order::{NotAnOrderKey, OrderKey};
-pub use sequence::{Background, Color, Cover, Font, Frame, Held, Lane, Marker, Sequence, View};
+pub use sequence::{
+    AnnotationShape, Background, Color, Cover, Font, Frame, FrameAnnotation, Held, Lane, Marker,
+    ReviewTag, Sequence, View,
+};
 pub use timing::{
     FASTEST, GraphFault, SLOWEST, Speed, SpeedGraph, SpeedPoint, TICK_LIMIT, TimeCurve, TimeMap,
     TimePoint, dur_in_range, len_in_range, tick_in_range,

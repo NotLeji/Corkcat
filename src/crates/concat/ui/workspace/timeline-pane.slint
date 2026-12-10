@@ -18,6 +18,8 @@ import { TimelineTray } from "../timeline/tray.slint";
 import { TrackHeaders } from "../timeline/track-header.slint";
 import { Lanes } from "../timeline/lanes.slint";
 import { VuMeter } from "../timeline/vu-meter.slint";
+import { Review } from "review-pane.slint";
+import { Tip } from "../primitives/tooltip.slint";
 
 // The timeline pane: tabs, tray, and then the lane grid — a fixed header
 // column beside the lanes themselves, and the VU meters at their far edge.
@@ -614,6 +616,48 @@ export component TimelinePane inherits Rectangle {
                 // reported as it changes, and once at first layout.
                 changed width => { root.lanes-resized(self.width / 1px); }
                 init => { root.lanes-resized(self.width / 1px); }
+            }
+
+            // Review marker pins and span bars along the timeline ruler.
+            Rectangle {
+                x: lanes.x;
+                y: 0;
+                width: lanes.width;
+                height: root.ruler-height;
+                clip: true;
+
+                for marker in Review.all-markers: Rectangle {
+                    property <length> px: ((marker.at - root.scroll-left) / Math.max(0.0001, root.seconds-per-pixel)) * 1px;
+                    property <length> span-w: marker.len > 0 ? Math.max(8px, (marker.len / Math.max(0.0001, root.seconds-per-pixel)) * 1px) : 10px;
+
+                    x: self.px - (marker.len > 0 ? 0px : 5px);
+                    y: 2px;
+                    width: self.span-w;
+                    height: marker.len > 0 ? 6px : 10px;
+                    border-radius: marker.len > 0 ? 3px : 5px;
+                    background: marker.resolved ? marker.color.with-alpha(0.35) : marker.color;
+                    border-width: marker.id == Review.selected-id ? 1px : 0px;
+                    border-color: Theme.fg;
+
+                    if marker.annotation-count > 0: Rectangle {
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        width: 4px;
+                        height: 4px;
+                        border-radius: 2px;
+                        background: Theme.on-accent;
+                    }
+
+                    marker-touch := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { Review.jump-to-marker(marker.id); }
+                    }
+
+                    Tip {
+                        text: marker.timecode + " · " + marker.name;
+                        active: marker-touch.has-hover;
+                    }
+                }
             }
 
             // Across the bottom of the lanes: where the view is along the

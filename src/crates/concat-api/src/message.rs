@@ -530,6 +530,100 @@ pub enum Request {
         #[serde(default)]
         height: Option<u32>,
     },
+
+    /// Lists review markers on the active timeline, sorted by position.
+    #[serde(rename = "marker.list")]
+    MarkerList {
+        /// The project folder.
+        path: String,
+        /// Optional status filter (`open`, `resolved`, or `all`).
+        #[serde(default)]
+        filter: Option<MarkerFilter>,
+    },
+    /// Adds a review marker (point or span) to the active timeline.
+    #[serde(rename = "marker.add")]
+    MarkerAdd {
+        /// The project folder.
+        path: String,
+        /// Timeline position in seconds.
+        at: f64,
+        /// Optional span duration in seconds (`0` for a point marker).
+        #[serde(default)]
+        len: Option<f64>,
+        /// Comment or note text.
+        name: String,
+        /// Optional `#rrggbb[aa]` colour.
+        #[serde(default)]
+        color: Option<String>,
+        /// Optional review category tag.
+        #[serde(default)]
+        tag: Option<crate::wire::ReviewTag>,
+        /// Optional normalized vector frame annotations.
+        #[serde(default)]
+        annotations: Option<Vec<crate::wire::FrameAnnotation>>,
+    },
+    /// Updates an existing review marker on the active timeline.
+    #[serde(rename = "marker.update")]
+    MarkerUpdate {
+        /// The project folder.
+        path: String,
+        /// The marker id to update.
+        marker: String,
+        /// New timeline position in seconds.
+        #[serde(default)]
+        at: Option<f64>,
+        /// New span duration in seconds.
+        #[serde(default)]
+        len: Option<f64>,
+        /// New comment or note text.
+        #[serde(default)]
+        name: Option<String>,
+        /// New `#rrggbb[aa]` colour, or `null` to clear.
+        #[serde(default, deserialize_with = "crate::wire::double")]
+        color: Option<Option<String>>,
+        /// New review category tag, or `null` to clear.
+        #[serde(default, deserialize_with = "crate::wire::double")]
+        tag: Option<Option<crate::wire::ReviewTag>>,
+        /// Updated resolved state.
+        #[serde(default)]
+        resolved: Option<bool>,
+        /// Replacement vector frame annotations.
+        #[serde(default)]
+        annotations: Option<Vec<crate::wire::FrameAnnotation>>,
+    },
+    /// Removes a review marker from the active timeline.
+    #[serde(rename = "marker.remove")]
+    MarkerRemove {
+        /// The project folder.
+        path: String,
+        /// The marker id to remove.
+        marker: String,
+    },
+    /// Ingests a rendered video into a matching or new review project,
+    /// replacing the main-lane clip in place when reusing an existing review.
+    #[serde(rename = "review.ingest")]
+    ReviewIngest {
+        /// Path to the rendered video file to review.
+        video_path: String,
+        /// Optional upstream composition source path (e.g. `composition.html`).
+        #[serde(default)]
+        source_ref: Option<String>,
+        /// Optional explicit project name when creating a new review project.
+        #[serde(default)]
+        project_name: Option<String>,
+    },
+    /// Exports a `review.json` manifest and annotated PNG frames for markers.
+    #[serde(rename = "review.export")]
+    ReviewExport {
+        /// The project folder.
+        path: String,
+        /// Output directory for the bundle; defaults to `<project>/review-bundle`.
+        #[serde(default)]
+        out_dir: Option<String>,
+        /// When `true` (default), export only unresolved markers.
+        #[serde(default)]
+        only_open: Option<bool>,
+    },
 }
 
 /// One template slot and the file that takes it.
@@ -803,6 +897,61 @@ pub enum Reply {
     Captions(Vec<CaptionInfo>),
     /// [`Request::CaptionsEdit`].
     CaptionsEdited(Box<CaptionsEdited>),
+    /// [`Request::MarkerList`].
+    Markers(Vec<crate::wire::MarkerInfo>),
+    /// [`Request::MarkerAdd`] and [`Request::MarkerUpdate`].
+    Marker(crate::wire::MarkerInfo),
+    /// [`Request::ReviewIngest`].
+    ReviewIngest(ReviewIngestResult),
+    /// [`Request::ReviewExport`].
+    ReviewExport(ReviewExportResult),
+}
+
+/// Filter for [`Request::MarkerList`].
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum MarkerFilter {
+    /// Only unresolved markers.
+    Open,
+    /// Only resolved markers.
+    Resolved,
+    /// Every marker regardless of status.
+    #[default]
+    All,
+}
+
+/// Result of [`Request::ReviewIngest`].
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReviewIngestResult {
+    /// The review project folder path.
+    pub project_path: String,
+    /// The bin media id of the ingested video.
+    pub media_id: String,
+    /// The main-lane clip id showing the video.
+    pub clip_id: String,
+    /// Whether a new review project was created (`false` when reused).
+    pub created: bool,
+    /// Sequence source reference stored on the active timeline, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_ref: Option<String>,
+}
+
+/// Result of [`Request::ReviewExport`].
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReviewExportResult {
+    /// Directory containing the exported bundle.
+    pub out_dir: String,
+    /// Path to `review.json`.
+    pub json_path: String,
+    /// Number of markers exported into the bundle.
+    pub exported_markers: usize,
+    /// Paths to the exported annotated PNG frames.
+    pub frame_paths: Vec<String>,
 }
 
 /// One title's or shape's painted block, in fractions of the frame, before

@@ -45,7 +45,18 @@ pub fn current() -> Option<&'static Path> {
 /// is never worth refusing to start over: the logger is installed either
 /// way, and the console still has everything.
 pub fn open(dirs: &AppDirs, extra: Option<Box<dyn log::Log>>) -> Result<PathBuf, String> {
-    let opened = install(Some(folder(dirs)), extra)?;
+    open_with_level(dirs, extra, None)
+}
+
+/// Opens this run's log file with an optional explicit [`log::LevelFilter`]
+/// override (used by `--debug-log` without mutating process environment
+/// variables).
+pub fn open_with_level(
+    dirs: &AppDirs,
+    extra: Option<Box<dyn log::Log>>,
+    level_override: Option<log::LevelFilter>,
+) -> Result<PathBuf, String> {
+    let opened = install(Some(folder(dirs)), extra, level_override)?;
     match (opened.file, opened.file_error) {
         (Some(path), _) => Ok(path),
         (None, Some(error)) => Err(error),
@@ -60,15 +71,27 @@ pub fn open(dirs: &AppDirs, extra: Option<Box<dyn log::Log>>) -> Result<PathBuf,
 /// client shows. The facade still has to lead somewhere, or every line the
 /// engine writes disappears silently instead of loudly.
 pub fn open_console(extra: Option<Box<dyn log::Log>>) -> Result<(), String> {
-    install(None, extra).map(|_| ())
+    open_console_with_level(extra, None)
+}
+
+/// Console-only logger with an optional explicit [`log::LevelFilter`] override.
+pub fn open_console_with_level(
+    extra: Option<Box<dyn log::Log>>,
+    level_override: Option<log::LevelFilter>,
+) -> Result<(), String> {
+    install(None, extra, level_override).map(|_| ())
 }
 
 /// Opens the log and writes the lines every run begins with.
 fn install(
     folder: Option<PathBuf>,
     extra: Option<Box<dyn log::Log>>,
+    level_override: Option<log::LevelFilter>,
 ) -> Result<concat_log::Opened, String> {
-    let spec = std::env::var(LEVEL_VARIABLE).unwrap_or_default();
+    let spec = match level_override {
+        Some(level) => level_name(level).to_owned(),
+        None => std::env::var(LEVEL_VARIABLE).unwrap_or_default(),
+    };
     let (filter, skipped) = concat_log::Filter::parse(&spec);
     let opened = concat_log::open(concat_log::Config {
         folder,

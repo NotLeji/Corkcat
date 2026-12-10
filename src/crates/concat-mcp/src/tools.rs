@@ -523,6 +523,50 @@ pub fn catalogue() -> Vec<Tool> {
             idempotent: true,
             action: Action::PreviewFrame,
         },
+        method(
+            "marker_list",
+            "List review markers",
+            "Lists review markers on the active timeline of an open project, sorted by time. Optional `filter`: \"open\", \"resolved\", or \"all\" (default).",
+            "marker.list",
+            Raw,
+        )
+        .reading(),
+        method(
+            "marker_add",
+            "Add a review marker",
+            "Adds a review marker at `at` seconds on the active timeline (optional `len` seconds for a span, `name` comment, `#rrggbb[aa]` `color`, `tag`, and normalized `annotations`). Returns the created marker.",
+            "marker.add",
+            Raw,
+        ),
+        method(
+            "marker_update",
+            "Update a review marker",
+            "Updates an existing review marker by `marker` id: move (`at`, `len`), edit `name`, change/clear `color` or `tag`, toggle `resolved`, or replace `annotations`. Returns the updated marker.",
+            "marker.update",
+            Raw,
+        ),
+        method(
+            "marker_remove",
+            "Remove a review marker",
+            "Removes a review marker by `marker` id from the active timeline.",
+            "marker.remove",
+            Raw,
+        )
+        .destroying(),
+        method(
+            "review_ingest",
+            "Ingest a render for review",
+            "Opens or creates a review project matching `sourceRef` (or `videoPath` stem), probes `videoPath`, imports or replaces the main-lane clip in place while preserving existing markers, stores `sourceRef`, and saves.",
+            "review.ingest",
+            Raw,
+        ),
+        method(
+            "review_export",
+            "Export a review bundle",
+            "Renders annotated PNG frame snapshots and writes `review.json` for review markers in an open project. Optional `outDir` (defaults to `<project>/review-bundle`) and `onlyOpen` (default true).",
+            "review.export",
+            Raw,
+        ),
     ]
 }
 
@@ -1153,6 +1197,30 @@ mod tests {
             (
                 "preview_frame",
                 json!({ "path": "/tmp/Cut", "time": 1.5, "width": 320, "height": 180 }),
+            ),
+            (
+                "marker_list",
+                json!({ "path": "/tmp/Cut", "filter": "open" }),
+            ),
+            (
+                "marker_add",
+                json!({ "path": "/tmp/Cut", "at": 1.5, "name": "Check timing", "tag": "timing" }),
+            ),
+            (
+                "marker_update",
+                json!({ "path": "/tmp/Cut", "marker": "m1", "resolved": true }),
+            ),
+            (
+                "marker_remove",
+                json!({ "path": "/tmp/Cut", "marker": "m1" }),
+            ),
+            (
+                "review_ingest",
+                json!({ "videoPath": "/tmp/render.mp4", "sourceRef": "scenes/intro.html" }),
+            ),
+            (
+                "review_export",
+                json!({ "path": "/tmp/Cut", "onlyOpen": true }),
             ),
         ]
     }

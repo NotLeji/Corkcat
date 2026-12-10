@@ -9,6 +9,10 @@
 
 mod launch;
 
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
 use launch::Launch;
 
 fn main() -> Result<(), slint::PlatformError> {
@@ -17,42 +21,38 @@ fn main() -> Result<(), slint::PlatformError> {
     // but an exit code (#326). It writes to standard error until the log
     // opens, and to both after.
     concat_host::crash::catch();
-    let launch = launch::parse(std::env::args_os().skip(1));
+    let parsed = launch::parse(std::env::args_os().skip(1));
     // Before the log, the GPU and the window: all this proves is that the
     // executable and the libraries it links were loaded, and it should
     // prove nothing else. A write that fails - a closed pipe, a GUI build
     // with no standard output - is not a reason to panic.
-    if launch == Ok(Launch::Version) {
+    if matches!(&parsed, Ok(p) if p.launch == Launch::Version) {
         use std::io::Write;
         let _ = writeln!(std::io::stdout(), "concat {}", env!("CARGO_PKG_VERSION"));
         return Ok(());
     }
     // The API's contract, for a client generator or the docs: no log, no
     // GPU, nothing on standard output but the document.
-    if launch == Ok(Launch::Schema) {
+    if matches!(&parsed, Ok(p) if p.launch == Launch::Schema) {
         use std::io::Write;
         let text = serde_json::to_string_pretty(&concat_api::contract_schema())
             .map_err(|error| slint::PlatformError::Other(error.to_string()))?;
         let _ = writeln!(std::io::stdout(), "{text}");
         return Ok(());
     }
-    // The window's own helper: it opens the system's encoders so the
-    // window does not have to, and a driver that crashes under one takes
-    // this process down instead. No log, so a helper that dies leaves no
-    // crash for the next launch to find, and nothing on standard output
-    // but its answers.
     // Risky work in a process of its own: its log to standard error, which
     // the window copies into its own, and its answers on standard output.
-    if let Ok(Launch::Worker(job)) = &launch {
-        let _ = concat_host::logs::open_console(None);
+    if let Ok(p) = &parsed
+        && let Launch::Worker(job) = &p.launch
+    {
+        let level = p.debug_log.then_some(log::LevelFilter::Debug);
+        let _ = concat_host::logs::open_console_with_level(None, level);
         let table = [
             concat_worker::entry::<concat_host::export_apart::Export>(),
             concat_worker::entry::<concat_speech::apart::Transcribe>(),
             concat_worker::entry::<concat_speech::apart::Speak>(),
         ];
         let status = concat_worker::serve(&table, job);
-        // Its last lines, out to the window before the process goes:
-        // the console writes them from a thread of its own.
         log::logger().flush();
         std::process::exit(status);
     }
@@ -62,13 +62,13 @@ fn main() -> Result<(), slint::PlatformError> {
     if let Ok(program) = std::env::current_exe() {
         concat_host::export_apart::serve_from(program);
     }
-    if launch == Ok(Launch::ProbeEncoders) {
+    if matches!(&parsed, Ok(p) if p.launch == Launch::ProbeEncoders) {
         concat_media::encode::apart::answer();
         return Ok(());
     }
     // Before the log and the window too: what this proves is that whisper's
     // CPU kernels load on this CPU, and nothing else should be in the way.
-    if launch == Ok(Launch::WhisperCpu) {
+    if matches!(&parsed, Ok(p) if p.launch == Launch::WhisperCpu) {
         use std::io::Write;
         let cpu = concat_speech::transcribe::cpu_backend().map_err(slint::PlatformError::Other)?;
         let _ = writeln!(std::io::stdout(), "whisper runs on {cpu}");
@@ -78,7 +78,9 @@ fn main() -> Result<(), slint::PlatformError> {
     // for the protocol alone. The engine's log goes to standard error,
     // which the agent's client shows; not to a file, where every agent
     // session would push one of the window's own logs out of the folder.
-    if let Ok(Launch::Mcp(mode)) = launch {
+    if let Ok(p) = &parsed
+        && let Launch::Mcp(mode) = p.launch
+    {
         let mode = mode
             .or_else(|| {
                 std::env::var("CONCAT_MCP_MODE")
@@ -86,11 +88,8 @@ fn main() -> Result<(), slint::PlatformError> {
                     .and_then(|word| concat_mcp::Mode::parse(&word))
             })
             .unwrap_or_default();
-        let _ = concat_host::logs::open_console(None);
-        // The imported effects and looks, as the window has them: an
-        // agent's export of an edit that uses one drew it without.
-        // Without the window's shader trial, which needs its device; a
-        // package that hangs here hangs this server, not an editor.
+        let level = p.debug_log.then_some(log::LevelFilter::Debug);
+        let _ = concat_host::logs::open_console_with_level(None, level);
         if let Ok(dirs) = concat_host::AppDirs::locate() {
             for error in concat_effects::Catalogue::install(&dirs.effects()) {
                 log::warn!("effects: an imported package was not loaded: {error}");
@@ -103,19 +102,26 @@ fn main() -> Result<(), slint::PlatformError> {
         log::logger().flush();
         return served;
     }
+    let debug_log = parsed.as_ref().is_ok_and(|p| p.debug_log);
+    let level = debug_log.then_some(log::LevelFilter::Debug);
     // A desktop's console is its standard error, which a packaged build
     // has wired to nowhere; hence the file underneath it.
-    concat::open_logging(None);
+    concat::open_logging_with_level(None, level);
     // A failure here is the one this binary would otherwise swallow: with
     // no console, the runtime's "Error: ..." on standard error is lost.
     // https://github.com/jub0t/Concat/issues/135
-    let launch = launch
+    let parsed = parsed
         .map_err(slint::PlatformError::Other)
         .inspect_err(concat::report_startup_failure)?;
-    match launch {
+    match parsed.launch {
         Launch::Normal(project) => {
             concat::run_with_project(project).inspect_err(concat::report_startup_failure)
         }
+        Launch::ReviewIngest {
+            video,
+            source,
+            project,
+        } => run_review_ingest(video, source, project).inspect_err(concat::report_startup_failure),
         Launch::Software => {
             concat::draw_in_software();
             concat::run_with_project(None).inspect_err(concat::report_startup_failure)
@@ -137,4 +143,58 @@ fn main() -> Result<(), slint::PlatformError> {
         | Launch::ProbeEncoders
         | Launch::Worker(_) => Ok(()),
     }
+}
+
+fn run_review_ingest(
+    video: PathBuf,
+    source: Option<PathBuf>,
+    project: Option<String>,
+) -> Result<(), slint::PlatformError> {
+    let request = concat_api::Request::ReviewIngest {
+        video_path: video.to_string_lossy().into_owned(),
+        source_ref: source.map(|p| p.to_string_lossy().into_owned()),
+        project_name: project,
+    };
+
+    // 1. Prefer forwarding to a running window's automation server if active.
+    if let Ok(dirs) = concat_host::AppDirs::locate() {
+        let listing_path = concat_server::discovery::path_in(&dirs.config);
+        if let Ok(Some(listing)) = concat_server::discovery::read(&listing_path)
+            && let Ok(mut client) = concat_server::client::Client::connect(
+                listing.address,
+                &listing.token,
+                Duration::from_secs(2),
+            )
+        {
+            match client.call(&request) {
+                Ok(_) => {
+                    log::info!("review: forwarded --review-ingest to running window");
+                    return Ok(());
+                }
+                Err(error) => {
+                    log::warn!(
+                        "review: running window refused ingest ({error}); falling back to local launch"
+                    );
+                }
+            }
+        }
+    }
+
+    // 2. Otherwise ingest headlessly and open the GUI window on the review project.
+    let mut api = concat_api::Api::new(Arc::new(|_| {})).map_err(slint::PlatformError::Other)?;
+    let project_path = match api.dispatch(request) {
+        concat_api::Response::Result(concat_api::Reply::ReviewIngest(result)) => {
+            PathBuf::from(result.project_path)
+        }
+        concat_api::Response::Error(error) => {
+            return Err(slint::PlatformError::Other(error.message));
+        }
+        concat_api::Response::Result(_) => {
+            return Err(slint::PlatformError::Other(
+                "review.ingest returned unexpected reply".to_owned(),
+            ));
+        }
+    };
+    drop(api);
+    concat::run_with_project(Some(project_path))
 }

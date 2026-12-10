@@ -1761,7 +1761,7 @@ impl Default for VoiceMix {
 
 /// `Some(None)` for a field sent as `null`, `Some(value)` for one sent,
 /// and (by `#[serde(default)]`) `None` for one left out.
-fn double<'de, T: Deserialize<'de>, D: Deserializer<'de>>(
+pub(crate) fn double<'de, T: Deserialize<'de>, D: Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<Option<T>>, D::Error> {
     Option::<T>::deserialize(deserializer).map(Some)
@@ -3197,6 +3197,217 @@ pub fn to_doc(model: &Model, command: &Command) -> Result<doc::Command, String> 
 /// what a created id is.
 pub fn is<I: TypedId>(any: concat_doc::AnyId) -> bool {
     any.typed::<I>().is_some()
+}
+
+/// Parses a `#rrggbb[aa]` colour string into a document colour.
+pub(crate) fn parse_color(text: &str) -> Result<m::Color, String> {
+    colour(text)
+}
+
+/// Converts a non-negative seconds value into a timeline [`Tick`].
+pub(crate) fn floored_tick(seconds: f64, what: &str) -> Result<Tick, String> {
+    floored(seconds, what)
+}
+
+/// Converts a non-negative seconds duration into a [`TickDur`].
+pub(crate) fn floored_dur(seconds: f64, what: &str) -> Result<TickDur, String> {
+    floored_distance(seconds, what)
+}
+
+fn default_annotation_width() -> f32 {
+    0.004
+}
+
+/// Category tag for a timeline review marker.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ReviewTag {
+    /// General fix needed.
+    Fix,
+    /// Timing or pacing adjustment.
+    Timing,
+    /// Visual or layout adjustment.
+    Visual,
+    /// Audio or sync adjustment.
+    Audio,
+    /// Custom user-defined tag.
+    Custom(String),
+}
+
+impl ReviewTag {
+    /// Converts to the document's review tag.
+    pub fn doc(&self) -> m::ReviewTag {
+        match self {
+            ReviewTag::Fix => m::ReviewTag::Fix,
+            ReviewTag::Timing => m::ReviewTag::Timing,
+            ReviewTag::Visual => m::ReviewTag::Visual,
+            ReviewTag::Audio => m::ReviewTag::Audio,
+            ReviewTag::Custom(s) => m::ReviewTag::Custom(s.clone()),
+        }
+    }
+
+    /// The wire spelling of a document review tag.
+    pub fn of(tag: &m::ReviewTag) -> ReviewTag {
+        match tag {
+            m::ReviewTag::Fix => ReviewTag::Fix,
+            m::ReviewTag::Timing => ReviewTag::Timing,
+            m::ReviewTag::Visual => ReviewTag::Visual,
+            m::ReviewTag::Audio => ReviewTag::Audio,
+            m::ReviewTag::Custom(s) => ReviewTag::Custom(s.clone()),
+        }
+    }
+}
+
+/// Normalized (`0.0..=1.0`) geometric shape for a frame review annotation.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum AnnotationShape {
+    /// Freehand polyline in normalized frame coordinates.
+    Freehand {
+        /// Ordered `[x, y]` points in `0.0..=1.0`.
+        points: Vec<[f32; 2]>,
+    },
+    /// Axis-aligned rectangle in normalized frame coordinates.
+    Rect {
+        /// Left edge in `0.0..=1.0`.
+        x: f32,
+        /// Top edge in `0.0..=1.0`.
+        y: f32,
+        /// Width in `0.0..=1.0`.
+        w: f32,
+        /// Height in `0.0..=1.0`.
+        h: f32,
+    },
+    /// Directional arrow in normalized frame coordinates.
+    Arrow {
+        /// Tail `[x, y]` in `0.0..=1.0`.
+        from: [f32; 2],
+        /// Head `[x, y]` in `0.0..=1.0`.
+        to: [f32; 2],
+    },
+}
+
+impl AnnotationShape {
+    /// Converts to the document's annotation shape.
+    pub fn doc(&self) -> m::AnnotationShape {
+        match self {
+            AnnotationShape::Freehand { points } => m::AnnotationShape::Freehand {
+                points: points.clone(),
+            },
+            AnnotationShape::Rect { x, y, w, h } => m::AnnotationShape::Rect {
+                x: *x,
+                y: *y,
+                w: *w,
+                h: *h,
+            },
+            AnnotationShape::Arrow { from, to } => m::AnnotationShape::Arrow {
+                from: *from,
+                to: *to,
+            },
+        }
+    }
+
+    /// The wire spelling of a document annotation shape.
+    pub fn of(shape: &m::AnnotationShape) -> AnnotationShape {
+        match shape {
+            m::AnnotationShape::Freehand { points } => AnnotationShape::Freehand {
+                points: points.clone(),
+            },
+            m::AnnotationShape::Rect { x, y, w, h } => AnnotationShape::Rect {
+                x: *x,
+                y: *y,
+                w: *w,
+                h: *h,
+            },
+            m::AnnotationShape::Arrow { from, to } => AnnotationShape::Arrow {
+                from: *from,
+                to: *to,
+            },
+        }
+    }
+}
+
+/// One vector draw-over attached to a timeline review marker.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FrameAnnotation {
+    /// The drawn shape in normalized frame coordinates.
+    pub shape: AnnotationShape,
+    /// Stroke colour as `#rrggbb[aa]`.
+    pub color: String,
+    /// Stroke width as a fraction of the frame's shorter side.
+    #[serde(default = "default_annotation_width")]
+    pub width: f32,
+    /// Optional short label attached to this annotation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+}
+
+impl FrameAnnotation {
+    /// Converts to the document's frame annotation.
+    pub fn doc(&self) -> Result<m::FrameAnnotation, String> {
+        Ok(m::FrameAnnotation {
+            shape: self.shape.doc(),
+            color: colour(&self.color)?,
+            width: self.width,
+            label: self.label.clone(),
+        })
+    }
+
+    /// The wire spelling of a document frame annotation.
+    pub fn of(ann: &m::FrameAnnotation) -> FrameAnnotation {
+        FrameAnnotation {
+            shape: AnnotationShape::of(&ann.shape),
+            color: hex(ann.color),
+            width: ann.width,
+            label: ann.label.clone(),
+        }
+    }
+}
+
+/// One review marker on the active timeline.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MarkerInfo {
+    /// The marker's stable id.
+    pub id: String,
+    /// Timeline position in seconds.
+    pub at: f64,
+    /// Span duration in seconds (`0.0` for a point marker).
+    pub len: f64,
+    /// Comment or note attached to the marker.
+    pub name: String,
+    /// Optional `#rrggbb[aa]` display colour.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+    /// Optional review category tag.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tag: Option<ReviewTag>,
+    /// Whether this review item has been resolved.
+    pub resolved: bool,
+    /// Vector annotations attached to the marker's frame.
+    #[serde(default)]
+    pub annotations: Vec<FrameAnnotation>,
+}
+
+impl MarkerInfo {
+    /// The wire spelling of a document marker.
+    pub fn of(marker: &m::Marker) -> MarkerInfo {
+        MarkerInfo {
+            id: marker.id.to_string(),
+            at: marker.at.display_seconds(),
+            len: marker.len.display_seconds(),
+            name: marker.name.clone(),
+            color: marker.color.map(hex),
+            tag: marker.tag.as_ref().map(ReviewTag::of),
+            resolved: marker.resolved,
+            annotations: marker.annotations.iter().map(FrameAnnotation::of).collect(),
+        }
+    }
 }
 
 #[cfg(test)]

@@ -629,6 +629,9 @@ pub fn run(draft: &mut Draft<Model>, op: &Op) {
                 len: TickDur::new(QUARTER),
                 name: "Chorus".into(),
                 color: Some(Color::rgb(0, 200, 100)),
+                tag: None,
+                resolved: false,
+                annotations: Vec::new(),
                 residual: Residual::default(),
             };
             draft
@@ -857,6 +860,9 @@ fn dress(draft: &mut Draft<Model>, item: &mut Item, how: u8) {
             len: TickDur::ZERO,
             name: "Beat".into(),
             color: None,
+            tag: None,
+            resolved: false,
+            annotations: Vec::new(),
             residual: Residual::default(),
         })),
         4 => {

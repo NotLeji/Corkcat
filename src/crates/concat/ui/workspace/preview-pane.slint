@@ -11,8 +11,53 @@ import { NumberField } from "../primitives/number-field.slint";
 import { Select } from "../primitives/select.slint";
 import { Pane, PaneHeader } from "pane.slint";
 import { PaneKind, PaneSwitcher } from "pane-switcher.slint";
+import { Review } from "review-pane.slint";
 import { ClipKind, StageGuideData, StageItemData } from "../timeline/model.slint";
 import { ContextMenu, MenuMetrics, MenuRow } from "../primitives/context-menu.slint";
+
+/// Compact icon-only vector button for review annotation and comment controls.
+component AnnotateToolBtn inherits Rectangle {
+    in property <string> path-commands;
+    in property <string> label;
+    in property <bool> active: false;
+    in property <bool> enabled: true;
+    callback clicked();
+
+    width: 26px;
+    height: 26px;
+    border-radius: Theme.r;
+    background: root.active
+        ? Theme.accent
+        : (touch.has-hover && root.enabled ? Theme.field-hover : Theme.field);
+    border-width: 1px;
+    border-color: root.active ? Theme.accent : Theme.line;
+    opacity: root.enabled ? 1.0 : 0.45;
+
+    Path {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        width: 14px;
+        height: 14px;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        commands: root.path-commands;
+        stroke: root.active ? Theme.on-accent : Theme.fg;
+        stroke-width: 14px * 1.9 / 24;
+        stroke-line-cap: round;
+        stroke-line-join: round;
+    }
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? MouseCursor.pointer : MouseCursor.default;
+        clicked => { root.clicked(); }
+    }
+
+    Tip {
+        text: root.label;
+        active: touch.has-hover;
+    }
+}
 
 // The programme monitor: a header that says what the output is, a stage on a
 // sunken viewport, and a transport tray under it in three parts — timecode on
@@ -800,6 +845,9 @@ export component PreviewPane inherits Rectangle {
     callback save-frame();
     /// Bumped on every right-click on the picture; opens `frame-menu`.
     property <int> frame-token;
+    /// Draft comment text and tag in the docked review bar.
+    property <string> frame-comment: "";
+    property <string> frame-tag: "fix";
     callback stage-grip-pressed(id: string, grip: int, x: float, y: float);
     callback stage-dragged(x: float, y: float, snap: bool);
     callback stage-released();
@@ -1114,6 +1162,72 @@ export component PreviewPane inherits Rectangle {
                 }
             }
 
+            // Review annotations rendered over the paused stage (hidden during playback).
+            if !root.playing && (Review.annotating || Review.overlay-strokes.length > 0 || Review.draft-stroke-commands != ""): Rectangle {
+                x: stage.x;
+                y: stage.y;
+                width: stage.width;
+                height: stage.height;
+                clip: true;
+
+                for stroke in Review.overlay-strokes: Path {
+                    x: 0;
+                    y: 0;
+                    width: parent.width;
+                    height: parent.height;
+                    viewbox-width: 1000;
+                    viewbox-height: 1000;
+                    commands: stroke.commands;
+                    stroke: stroke.color;
+                    stroke-width: Math.max(2px, stroke.width * Math.min(parent.width, parent.height));
+                    stroke-line-cap: round;
+                }
+
+                if Review.draft-stroke-commands != "": Path {
+                    x: 0;
+                    y: 0;
+                    width: parent.width;
+                    height: parent.height;
+                    viewbox-width: 1000;
+                    viewbox-height: 1000;
+                    commands: Review.draft-stroke-commands;
+                    stroke: Review.annotate-brush;
+                    stroke-width: Math.max(2px, 0.004 * Math.min(parent.width, parent.height));
+                    stroke-line-cap: round;
+                }
+
+                if Review.annotating: TouchArea {
+                    x: 0;
+                    y: 0;
+                    width: parent.width;
+                    height: parent.height;
+                    mouse-cursor: crosshair;
+
+                    pointer-event(ev) => {
+                        if (ev.button == PointerEventButton.left && ev.kind == PointerEventKind.down) {
+                            Review.stage-annotate-down(
+                                self.mouse-x / Math.max(1px, parent.width),
+                                self.mouse-y / Math.max(1px, parent.height),
+                            );
+                        } else if (ev.kind == PointerEventKind.up && ev.button == PointerEventButton.left) {
+                            Review.stage-annotate-up(
+                                self.mouse-x / Math.max(1px, parent.width),
+                                self.mouse-y / Math.max(1px, parent.height),
+                            );
+                        }
+                    }
+
+                    moved => {
+                        if (self.pressed) {
+                            Review.stage-annotate-move(
+                                self.mouse-x / Math.max(1px, parent.width),
+                                self.mouse-y / Math.max(1px, parent.height),
+                            );
+                        }
+                    }
+                }
+            }
+
             // A look shown over the picture from the library, not laid down:
             // said on the monitor for as long as it is up, with a cross to
             // take it off - else it read as a filter put on the clip.
@@ -1221,6 +1335,245 @@ export component PreviewPane inherits Rectangle {
                     }
                 }
             }
+            }
+        }
+
+        // ── docked review comment & annotate bar (outside the video) ────
+        if !root.playing && Review.annotating: Rectangle {
+            height: 36px;
+            background: Theme.panel;
+
+            Rectangle {
+                x: 0;
+                y: 0;
+                width: parent.width;
+                height: 1px;
+                background: Theme.line;
+            }
+
+            HorizontalLayout {
+                padding-left: 10px;
+                padding-right: 10px;
+                spacing: 6px;
+
+                // Tag cycle chip
+                VerticalLayout {
+                    alignment: center;
+                    Rectangle {
+                        width: bar-tag-lbl.preferred-width + 12px;
+                        height: 26px;
+                        border-radius: Theme.r;
+                        background: bar-tag-touch.has-hover ? Theme.field-hover : Theme.field;
+                        border-width: 1px;
+                        border-color: Theme.line;
+
+                        bar-tag-lbl := Text {
+                            text: root.frame-tag;
+                            color: Theme.fg-muted;
+                            font-size: Theme.fs-xs;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+
+                        bar-tag-touch := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                root.frame-tag = root.frame-tag == "fix" ? "timing"
+                                    : root.frame-tag == "timing" ? "visual"
+                                    : root.frame-tag == "visual" ? "audio"
+                                    : "fix";
+                            }
+                        }
+
+                        Tip {
+                            text: "Tag (click to cycle)";
+                            active: bar-tag-touch.has-hover;
+                        }
+                    }
+                }
+
+                // Inline comment input for current frame
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    alignment: center;
+                    Rectangle {
+                        height: 26px;
+                        border-radius: Theme.r;
+                        background: Theme.field;
+                        border-width: 1px;
+                        border-color: bar-comment.has-focus ? Theme.accent : Theme.line;
+
+                        if root.frame-comment == "": Text {
+                            x: 8px;
+                            y: 0;
+                            width: parent.width - 16px;
+                            height: parent.height;
+                            text: Review.active-frame-note != ""
+                                ? Review.active-frame-note
+                                : "Comment at " + Fmt.frames-timecode(root.shown-frames / Math.max(1, root.frame-rate), root.frame-rate) + "...";
+                            color: Review.active-frame-note != "" ? Theme.fg-muted : Theme.fg-dim;
+                            font-size: Theme.fs-sm;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+
+                        bar-comment := TextInput {
+                            x: 8px;
+                            y: 0;
+                            width: parent.width - 16px;
+                            height: parent.height;
+                            text <=> root.frame-comment;
+                            color: Theme.fg;
+                            font-size: Theme.fs-sm;
+                            vertical-alignment: center;
+                            accepted => {
+                                if (root.frame-comment != "") {
+                                    Review.save-frame-comment(root.frame-comment, root.frame-tag);
+                                    root.frame-comment = "";
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Save comment button (icon-only check)
+                VerticalLayout {
+                    alignment: center;
+                    AnnotateToolBtn {
+                        path-commands: "M 5 12 L 10 17 L 19 7";
+                        label: "Save comment (Enter)";
+                        active: root.frame-comment != "";
+                        enabled: root.frame-comment != "";
+                        clicked => {
+                            Review.save-frame-comment(root.frame-comment, root.frame-tag);
+                            root.frame-comment = "";
+                        }
+                    }
+                }
+
+                // Hairline divider
+                VerticalLayout {
+                    alignment: center;
+                    Rectangle {
+                        width: 1px;
+                        height: 18px;
+                        background: Theme.line;
+                    }
+                }
+
+                // 4 code-generated icon-only drawing tools
+                VerticalLayout {
+                    alignment: center;
+                    AnnotateToolBtn {
+                        path-commands: "M 3 17 C 6 9 10 9 12 14 C 14 19 18 19 21 7";
+                        label: "Freehand";
+                        active: Review.annotate-tool == "freehand";
+                        clicked => { Review.set-annotate-tool("freehand"); }
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    AnnotateToolBtn {
+                        path-commands: "M 4 6 L 20 6 L 20 18 L 4 18 Z";
+                        label: "Rectangle";
+                        active: Review.annotate-tool == "rect";
+                        clicked => { Review.set-annotate-tool("rect"); }
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    AnnotateToolBtn {
+                        path-commands: "M 5 19 L 19 5 M 11 5 L 19 5 L 19 13";
+                        label: "Arrow";
+                        active: Review.annotate-tool == "arrow";
+                        clicked => { Review.set-annotate-tool("arrow"); }
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    AnnotateToolBtn {
+                        path-commands: "M 7 20 L 20 20 M 4 15 L 13 6 L 20 13 L 13 20 L 7 20 Z M 9 10 L 16 17";
+                        label: "Eraser";
+                        active: Review.annotate-tool == "eraser";
+                        clicked => { Review.set-annotate-tool("eraser"); }
+                    }
+                }
+
+                // Color swatches (red, yellow, green, blue)
+                if root.width >= 560px: HorizontalLayout {
+                    spacing: 4px;
+                    VerticalLayout {
+                        alignment: center;
+                        Rectangle {
+                            width: 16px;
+                            height: 16px;
+                            border-radius: 8px;
+                            background: #ff3b30;
+                            border-width: Review.annotate-color == "#ff3b30" ? 2px : 1px;
+                            border-color: Review.annotate-color == "#ff3b30" ? Theme.fg : Theme.line;
+                            TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { Review.set-annotate-color("#ff3b30"); }
+                            }
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        Rectangle {
+                            width: 16px;
+                            height: 16px;
+                            border-radius: 8px;
+                            background: #ffcc00;
+                            border-width: Review.annotate-color == "#ffcc00" ? 2px : 1px;
+                            border-color: Review.annotate-color == "#ffcc00" ? Theme.fg : Theme.line;
+                            TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { Review.set-annotate-color("#ffcc00"); }
+                            }
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        Rectangle {
+                            width: 16px;
+                            height: 16px;
+                            border-radius: 8px;
+                            background: #34c759;
+                            border-width: Review.annotate-color == "#34c759" ? 2px : 1px;
+                            border-color: Review.annotate-color == "#34c759" ? Theme.fg : Theme.line;
+                            TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { Review.set-annotate-color("#34c759"); }
+                            }
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        Rectangle {
+                            width: 16px;
+                            height: 16px;
+                            border-radius: 8px;
+                            background: #0a84ff;
+                            border-width: Review.annotate-color == "#0a84ff" ? 2px : 1px;
+                            border-color: Review.annotate-color == "#0a84ff" ? Theme.fg : Theme.line;
+                            TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { Review.set-annotate-color("#0a84ff"); }
+                            }
+                        }
+                    }
+                }
+
+                // Clear all strokes on active frame
+                VerticalLayout {
+                    alignment: center;
+                    AnnotateToolBtn {
+                        path-commands: "M 3 6 L 21 6 M 8 6 L 8 4 L 16 4 L 16 6 M 6 6 L 7 20 L 17 20 L 18 6";
+                        label: "Clear frame drawings";
+                        enabled: Review.active-frame-strokes > 0;
+                        clicked => { Review.clear-active-frame-annotations(); }
+                    }
+                }
             }
         }
 
@@ -1335,6 +1688,17 @@ export component PreviewPane inherits Rectangle {
                     horizontal-stretch: 1;
                     spacing: 6px;
                     alignment: end;
+
+                    if root.width >= 370px: VerticalLayout {
+                        alignment: center;
+                        AnnotateToolBtn {
+                            path-commands: "M 17 3 L 21 7 L 8 20 L 3 21 L 4 16 Z M 14 6 L 18 10";
+                            label: I18n.t("review.annotate");
+                            active: Review.annotating;
+                            enabled: !root.playing;
+                            clicked => { Review.toggle-annotating(); }
+                        }
+                    }
 
                     if root.width >= 536px: VerticalLayout {
                         alignment: center;

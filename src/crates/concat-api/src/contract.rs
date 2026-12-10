@@ -14,9 +14,10 @@ use serde_json::{Map, Value, json};
 
 use crate::message::{
     API_VERSION, ApiError, CaptionInfo, CaptionStyleInfo, CaptionsEdited, ClipBounds, Done,
-    ErrorCode, Event, JobStatus, ModelsInfo, PackageInfo, PeaksInfo, Picture, Request, ShapeCard,
-    Started, VersionInfo, Written,
+    ErrorCode, Event, JobStatus, ModelsInfo, PackageInfo, PeaksInfo, Picture, Request,
+    ReviewExportResult, ReviewIngestResult, ShapeCard, Started, VersionInfo, Written,
 };
+use crate::wire::MarkerInfo;
 
 /// Where the published document lives: the website (ConcatApp/website)
 /// serves each release's copy at this path.
@@ -81,7 +82,9 @@ fn reply_schema(method: &str, generator: &mut SchemaGenerator) -> Option<Value> 
         | "clips.replace"
         | "clips.useReversed" => of::<EditorView>(generator),
         "project.close" | "project.save" | "export.cancel" | "captions.cancel"
-        | "models.delete" | "speech.cancel" | "reverse.cancel" => of::<Done>(generator),
+        | "models.delete" | "speech.cancel" | "reverse.cancel" | "marker.remove" => {
+            of::<Done>(generator)
+        }
         "project.list" => of::<Vec<ProjectInfo>>(generator),
         "project.document" => json!({
             "type": "object",
@@ -110,6 +113,10 @@ fn reply_schema(method: &str, generator: &mut SchemaGenerator) -> Option<Value> 
             "description": "The file written when the request names an `output`; the picture itself when it does not.",
             "oneOf": [of::<Written>(generator), of::<Picture>(generator)]
         }),
+        "marker.list" => of::<Vec<MarkerInfo>>(generator),
+        "marker.add" | "marker.update" => of::<MarkerInfo>(generator),
+        "review.ingest" => of::<ReviewIngestResult>(generator),
+        "review.export" => of::<ReviewExportResult>(generator),
         _ => return None,
     })
 }

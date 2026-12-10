@@ -119,13 +119,24 @@ const IMPORT_MEDIA_EXTENSIONS: &[&str] = &[
 /// warnings, a panic, the lines below - is written down in
 /// `<app data>/logs/` as well as said out loud. See `concat_host::logs`.
 pub fn open_logging(extra: Option<Box<dyn log::Log>>) {
+    open_logging_with_level(extra, None);
+}
+
+/// Opens this run's log file with an optional explicit [`log::LevelFilter`]
+/// override (for example `--debug-log`).
+pub fn open_logging_with_level(
+    extra: Option<Box<dyn log::Log>>,
+    level_override: Option<log::LevelFilter>,
+) {
     concat_host::crash::catch();
     concat_host::logs::catch_panics();
     let opened = match concat_host::AppDirs::locate() {
-        Ok(dirs) => concat_host::logs::open(&dirs, extra).map(|_| ()),
+        Ok(dirs) => concat_host::logs::open_with_level(&dirs, extra, level_override).map(|_| ()),
         // No directory at all: the facade still has to lead somewhere, or
         // every line disappears silently rather than loudly.
-        Err(error) => concat_host::logs::open_console(extra).and(Err(error)),
+        Err(error) => {
+            concat_host::logs::open_console_with_level(extra, level_override).and(Err(error))
+        }
     };
     if let Err(error) = opened {
         log::warn!(
@@ -917,6 +928,71 @@ fn start(project: Option<std::path::PathBuf>, smoke: Smoke) -> Result<(), slint:
     }
 
     let editor = app.global::<Editor>();
+
+    // ── review & annotate ──
+    let review = app.global::<Review>();
+    review.on_set_filter(on_window!(|state, filter: SharedString| {
+        state.review.filter = filter.to_string();
+    }));
+    review.on_add_marker_at_playhead(on_window!(
+        |state, name: SharedString, tag: SharedString| {
+            state.review_add_marker(&name, &tag);
+        }
+    ));
+    review.on_jump_to_marker(on_window!(|state, id: SharedString| {
+        state.review_jump_to(&id);
+    }));
+    review.on_toggle_resolved(on_window!(|state, id: SharedString| {
+        state.review_toggle_resolved(&id);
+    }));
+    review.on_update_marker_note(on_window!(|state, id: SharedString, name: SharedString| {
+        state.review_update_note(&id, &name);
+    }));
+    review.on_set_marker_tag(on_window!(|state, id: SharedString, tag: SharedString| {
+        state.review_set_tag(&id, &tag);
+    }));
+    review.on_remove_marker(on_window!(|state, id: SharedString| {
+        state.review_remove_marker(&id);
+    }));
+    review.on_clear_marker_annotations(on_window!(|state, id: SharedString| {
+        state.review_clear_annotations(&id);
+    }));
+    review.on_save_frame_comment(on_window!(
+        |state, name: SharedString, tag: SharedString| {
+            state.review_save_frame_comment(&name, &tag);
+        }
+    ));
+    review.on_clear_active_frame_annotations(on_window!(|state| {
+        state.review_clear_active_frame_annotations();
+    }));
+    review.on_toggle_annotating(on_window!(|state| {
+        if state.playing {
+            state.pause();
+        }
+        state.review.annotating = !state.review.annotating;
+        state.review.draft_points.clear();
+    }));
+    review.on_set_annotate_tool(on_window!(|state, tool: SharedString| {
+        state.review.tool = tool.to_string();
+    }));
+    review.on_set_annotate_color(on_window!(|state, hex: SharedString| {
+        state.review.color = hex.to_string();
+    }));
+    review.on_export_bundle(on_window!(|state| {
+        state.review_export_bundle();
+    }));
+    review.on_show_latest_log(on_window!(|state| {
+        state.review_show_latest_log();
+    }));
+    review.on_stage_annotate_down(on_window!(|state, x: f32, y: f32| {
+        state.review_annotate_down(x, y);
+    }));
+    review.on_stage_annotate_move(on_window!(|state, x: f32, y: f32| {
+        state.review_annotate_move(x, y);
+    }));
+    review.on_stage_annotate_up(on_window!(|state, x: f32, y: f32| {
+        state.review_annotate_up(x, y);
+    }));
 
     // ── the launch screen ──
     app.on_start_compose(on_window!(|state| {
