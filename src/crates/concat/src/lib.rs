@@ -957,6 +957,12 @@ fn start(project: Option<std::path::PathBuf>, smoke: Smoke) -> Result<(), slint:
     review.on_clear_marker_annotations(on_window!(|state, id: SharedString| {
         state.review_clear_annotations(&id);
     }));
+    review.on_save_frame_comment(on_window!(|state, name: SharedString, tag: SharedString| {
+        state.review_save_frame_comment(&name, &tag);
+    }));
+    review.on_clear_active_frame_annotations(on_window!(|state| {
+        state.review_clear_active_frame_annotations();
+    }));
     review.on_toggle_annotating(on_window!(|state| {
         if state.playing {
             state.pause();
