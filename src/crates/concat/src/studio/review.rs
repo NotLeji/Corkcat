@@ -8,7 +8,7 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use concat_doc::model::{
-    self, AnnotationShape, Color, Entry, FrameAnnotation, Marker, MarkerId, ReviewTag,
+    self, AnnotationShape, Color, Entry, FrameAnnotation, Marker, MarkerId, ReviewTag, SequenceId,
 };
 use concat_doc::{TICKS_PER_SECOND, Tick, TickDur};
 use concat_host::preview::FrameSpec;
