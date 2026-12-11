@@ -1035,6 +1035,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    #[allow(irrefutable_let_patterns)]
     fn the_file_kept_is_readable_by_this_account_alone() {
         use std::os::unix::fs::PermissionsExt;
         let (store, _folder) = store();
