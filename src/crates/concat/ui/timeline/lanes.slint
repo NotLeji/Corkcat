@@ -180,6 +180,11 @@ component Clip inherits Rectangle {
     /// the lanes' floor cannot hear through a clip.
     callback hovered(x: length);
     callback hover-ended();
+    /// Middle-mouse pan started over this clip, in window coordinates so
+    /// scrolling the clip underneath the pointer does not feed back.
+    callback pan-pressed(x: length, y: length);
+    callback pan-dragged(x: length, y: length);
+    callback pan-released();
 
     property <color> mark: Paint.mark(root.item.kind);
     property <color> well: Paint.well(root.item.kind);
@@ -610,7 +615,8 @@ component Clip inherits Rectangle {
     // the same fix, as the workspace splitters.
     touch := TouchArea {
         enabled: !root.locked;
-        mouse-cursor: root.tool == TimelineTool.split ? MouseCursor.crosshair
+        mouse-cursor: self.panning ? MouseCursor.grabbing
+            : root.tool == TimelineTool.split ? MouseCursor.crosshair
             : root.edge-at >= 0 ? MouseCursor.ew-resize : MouseCursor.grab;
 
         changed mouse-x => {
@@ -633,6 +639,20 @@ component Clip inherits Rectangle {
                 }
                 return;
             }
+            if (event.button == PointerEventButton.middle) {
+                if (event.kind == PointerEventKind.down) {
+                    self.panning = true;
+                    root.pan-pressed(self.absolute-position.x + self.mouse-x,
+                        self.absolute-position.y + self.mouse-y);
+                } else if (event.kind == PointerEventKind.up
+                    || event.kind == PointerEventKind.cancel) {
+                    if (self.panning) {
+                        self.panning = false;
+                        root.pan-released();
+                    }
+                }
+                return;
+            }
             if (event.kind == PointerEventKind.down
                 && event.button == PointerEventButton.left) {
                 // The split tool cuts where the press lands and starts no
@@ -649,6 +669,11 @@ component Clip inherits Rectangle {
                     || event.modifiers.meta, root.edge-at);
             } else if (event.kind == PointerEventKind.up
                 || event.kind == PointerEventKind.cancel) {
+                if (self.panning) {
+                    self.panning = false;
+                    root.pan-released();
+                    return;
+                }
                 // Only a release ends it. Slint delivers `move` here too, so a
                 // plain `else` would end the gesture the moment it began.
                 root.released();
@@ -660,6 +685,11 @@ component Clip inherits Rectangle {
         }
 
         moved => {
+            if (self.panning) {
+                root.pan-dragged(self.absolute-position.x + self.mouse-x,
+                    self.absolute-position.y + self.mouse-y);
+                return;
+            }
             // Past a few pixels it is a drag, not a click, and the playhead
             // stays where it was. Short of them it is nothing at all: a
             // hand that shook on a click reported a move of a pixel or two,
@@ -682,6 +712,7 @@ component Clip inherits Rectangle {
         property <length> origin-y;
         property <bool> travelled;
         property <bool> on-edge;
+        property <bool> panning;
     }
 
     // ── the volume line ───────────────────────────────────────────────────
@@ -1312,6 +1343,34 @@ export component Lanes inherits Rectangle {
             hover-off-timer.running = true;
         }
     }
+
+    // Middle-mouse drag pan: tracks absolute pointer coords so scrolling clips
+    // or lanes under the cursor does not feed back into the delta.
+    property <bool> middle-panning;
+    property <length> pan-last-x;
+    property <length> pan-last-y;
+
+    function pan-start(x: length, y: length) {
+        root.middle-panning = true;
+        root.pan-last-x = x;
+        root.pan-last-y = y;
+    }
+    function pan-move(x: length, y: length) {
+        if (!root.middle-panning) { return; }
+        let dx = x - root.pan-last-x;
+        let dy = y - root.pan-last-y;
+        if (dx != 0px) {
+            root.scrolled(Math.max(0.0, root.scroll-left - dx / root.px-per-second));
+        }
+        if (dy != 0px) {
+            root.track-scrolled(-dy);
+        }
+        root.pan-last-x = x;
+        root.pan-last-y = y;
+    }
+    function pan-end() {
+        root.middle-panning = false;
+    }
     callback clip-pressed(id: string, additive: bool, edge: int);
     /// The split tool pressed a clip: cut it at `seconds` on the timeline.
     callback clip-split(id: string, seconds: float);
@@ -1566,6 +1625,7 @@ export component Lanes inherits Rectangle {
             y: root.ruler-height;
             width: parent.width;
             height: root.lanes-h;
+            mouse-cursor: root.middle-panning ? MouseCursor.grabbing : MouseCursor.default;
 
             property <bool> drawing;
             property <bool> additive;
@@ -1575,7 +1635,12 @@ export component Lanes inherits Rectangle {
             property <length> to-y;
 
             pointer-event(event) => {
-                if (event.kind == PointerEventKind.down) {
+                if (event.kind == PointerEventKind.down
+                    && event.button == PointerEventButton.middle) {
+                    root.pan-start(self.absolute-position.x + self.mouse-x,
+                        self.absolute-position.y + self.mouse-y);
+                } else if (event.kind == PointerEventKind.down
+                    && event.button == PointerEventButton.left) {
                     root.floor-pressed();
                     self.additive = event.modifiers.shift;
                     self.from-x = self.mouse-x;
@@ -1585,7 +1650,9 @@ export component Lanes inherits Rectangle {
                     self.drawing = true;
                 } else if (event.kind == PointerEventKind.up
                     || event.kind == PointerEventKind.cancel) {
-                    if (self.drawing) {
+                    if (root.middle-panning) {
+                        root.pan-end();
+                    } else if (self.drawing) {
                         self.drawing = false;
                         // A press that never travelled is a click, not a
                         // band: the playhead goes where it landed, as on
@@ -1609,8 +1676,13 @@ export component Lanes inherits Rectangle {
             }
 
             moved => {
-                self.to-x = self.mouse-x;
-                self.to-y = self.mouse-y;
+                if (root.middle-panning) {
+                    root.pan-move(self.absolute-position.x + self.mouse-x,
+                        self.absolute-position.y + self.mouse-y);
+                } else {
+                    self.to-x = self.mouse-x;
+                    self.to-y = self.mouse-y;
+                }
             }
 
             changed mouse-x => {
@@ -1685,6 +1757,9 @@ export component Lanes inherits Rectangle {
             }
             hovered(x) => { root.hover-at(self.x + x); }
             hover-ended => { root.hover-off(); }
+            pan-pressed(x, y) => { root.pan-start(x, y); }
+            pan-dragged(x, y) => { root.pan-move(x, y); }
+            pan-released => { root.pan-end(); }
             context-requested => {
                 // Captured before the round trip: by the time the items come
                 // back the pointer may have moved, and a menu that opens away
@@ -1854,7 +1929,7 @@ export component Lanes inherits Rectangle {
             // drag draws a band instead — the two gestures share one surface
             // by whether the pointer travelled.
             scrub := TouchArea {
-                mouse-cursor: pointer;
+                mouse-cursor: root.middle-panning ? MouseCursor.grabbing : MouseCursor.pointer;
 
                 changed mouse-x => {
                     if (self.has-hover && !self.pressed) { root.hover-at(self.mouse-x); }
@@ -1863,16 +1938,28 @@ export component Lanes inherits Rectangle {
                     if (!self.has-hover) { root.hover-off(); }
                 }
                 pointer-event(event) => {
-                    if (event.kind == PointerEventKind.down) {
+                    if (event.kind == PointerEventKind.down
+                        && event.button == PointerEventButton.middle) {
+                        root.pan-start(self.absolute-position.x + self.mouse-x,
+                            self.absolute-position.y + self.mouse-y);
+                    } else if (event.kind == PointerEventKind.down
+                        && event.button == PointerEventButton.left) {
                         root.scrubbing = true;
                         root.pointer-x = self.mouse-x;
                         root.scrubbed(Math.max(0, root.seconds-at(self.mouse-x)));
                     } else if (event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel) {
-                        root.scrubbing = false;
+                        if (root.middle-panning) {
+                            root.pan-end();
+                        } else {
+                            root.scrubbing = false;
+                        }
                     }
                 }
                 moved => {
-                    if (self.pressed) {
+                    if (root.middle-panning) {
+                        root.pan-move(self.absolute-position.x + self.mouse-x,
+                            self.absolute-position.y + self.mouse-y);
+                    } else if (root.scrubbing && self.pressed) {
                         root.pointer-x = self.mouse-x;
                         root.scrubbed(Math.max(0, root.seconds-at(self.mouse-x)));
                     }
@@ -2032,7 +2119,7 @@ export component Lanes inherits Rectangle {
         // Hand tool: left-drag pans time. Sits at the top of the wheel's
         // children so it takes the drag before any clip or the band does.
         if root.pan-mode: pan := TouchArea {
-            mouse-cursor: pointer;
+            mouse-cursor: root.middle-panning || self.pressed ? MouseCursor.grabbing : MouseCursor.pointer;
             property <length> last-x: 0px;
 
             changed mouse-x => {
@@ -2044,15 +2131,25 @@ export component Lanes inherits Rectangle {
 
             pointer-event(event) => {
                 if (event.kind == PointerEventKind.down
+                    && event.button == PointerEventButton.middle) {
+                    root.pan-start(self.absolute-position.x + self.mouse-x,
+                        self.absolute-position.y + self.mouse-y);
+                } else if (event.kind == PointerEventKind.down
                     && event.button == PointerEventButton.left) {
                     last-x = self.mouse-x;
-                }
-                if (event.kind == PointerEventKind.move && self.pressed) {
-                    let delta = self.mouse-x - last-x;
-                    root.scrolled(Math.max(0.0, root.scroll-left - delta / root.px-per-second));
-                    last-x = self.mouse-x;
-                }
-                if (event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel) {
+                } else if (event.kind == PointerEventKind.move && self.pressed) {
+                    if (root.middle-panning) {
+                        root.pan-move(self.absolute-position.x + self.mouse-x,
+                            self.absolute-position.y + self.mouse-y);
+                    } else {
+                        let delta = self.mouse-x - last-x;
+                        root.scrolled(Math.max(0.0, root.scroll-left - delta / root.px-per-second));
+                        last-x = self.mouse-x;
+                    }
+                } else if (event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel) {
+                    if (root.middle-panning) {
+                        root.pan-end();
+                    }
                     last-x = 0px;
                 }
             }

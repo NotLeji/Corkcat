@@ -1177,6 +1177,7 @@ export component PreviewPane inherits Rectangle {
                     height: parent.height;
                     viewbox-width: 1000;
                     viewbox-height: 1000;
+                    fit: fill;
                     commands: stroke.commands;
                     stroke: stroke.color;
                     stroke-width: Math.max(2px, stroke.width * Math.min(parent.width, parent.height));
@@ -1190,6 +1191,7 @@ export component PreviewPane inherits Rectangle {
                     height: parent.height;
                     viewbox-width: 1000;
                     viewbox-height: 1000;
+                    fit: fill;
                     commands: Review.draft-stroke-commands;
                     stroke: Review.annotate-brush;
                     stroke-width: Math.max(2px, 0.004 * Math.min(parent.width, parent.height));
