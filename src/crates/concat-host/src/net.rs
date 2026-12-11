@@ -154,6 +154,7 @@ impl std::fmt::Display for Failure {
 ///
 /// A status is an answer and is not retried; when both ways fail, the
 /// failure kept is the one that says more about why.
+#[allow(clippy::result_large_err)]
 pub fn get(
     url: &str,
     connect: Duration,
@@ -169,6 +170,7 @@ pub fn get(
 /// A POST of `body` as JSON to `url`, routed and retried as [`get`] is. A
 /// request sent twice, once through a proxy that dropped it and once
 /// directly, has to be one the server can take twice.
+#[allow(clippy::result_large_err)]
 pub fn post_json(
     url: &str,
     connect: Duration,
