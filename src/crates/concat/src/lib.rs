@@ -2522,6 +2522,12 @@ fn start(project: Option<std::path::PathBuf>, smoke: Smoke) -> Result<(), slint:
     app.on_export_rate_changed(on_window!(|state, index: i32| {
         state.handle(Msg::Export(ExportMsg::RateChanged(index)));
     }));
+    app.on_export_rate_mode_changed(on_window!(|state, cqp: bool| {
+        state.handle(Msg::Export(ExportMsg::RateModeChanged(cqp)));
+    }));
+    app.on_export_qp_changed(on_window!(|state, qp: f32| {
+        state.handle(Msg::Export(ExportMsg::QpChanged(qp)));
+    }));
     app.on_export_codec_changed(on_window!(|state, index: i32| {
         state.handle(Msg::Export(ExportMsg::CodecChanged(index)));
     }));
@@ -2530,6 +2536,9 @@ fn start(project: Option<std::path::PathBuf>, smoke: Smoke) -> Result<(), slint:
     }));
     app.on_export_ten_bit_changed(on_window!(|state, on: bool| {
         state.handle(Msg::Export(ExportMsg::TenBitChanged(on)));
+    }));
+    app.on_export_hardware_changed(on_window!(|state, on: bool| {
+        state.handle(Msg::Export(ExportMsg::HardwareChanged(on)));
     }));
     app.on_export_bitrate_changed(on_window!(|state, mbps: f32| {
         state.handle(Msg::Export(ExportMsg::BitrateChanged(mbps)));

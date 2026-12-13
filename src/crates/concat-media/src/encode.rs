@@ -229,19 +229,21 @@ impl VideoCodec {
             // Kvazaar last: the CPU's HEVC where no chip and no Media
             // Foundation encoder takes it, and where a chip that stalled
             // part way through hands the export on.
-            VideoCodec::Hevc if windows => &[
+            VideoCodec::Hevc if hardware && windows => &[
                 "hevc_nvenc",
                 "hevc_qsv",
                 "hevc_amf",
                 "hevc_mf",
                 "libkvazaar",
             ],
-            VideoCodec::Hevc => &["hevc_nvenc", "hevc_qsv", "hevc_amf", "libkvazaar"],
+            VideoCodec::Hevc if windows => &["hevc_mf", "libkvazaar"],
+            VideoCodec::Hevc if hardware => &["hevc_nvenc", "hevc_qsv", "hevc_amf", "libkvazaar"],
+            VideoCodec::Hevc => &["libkvazaar"],
             VideoCodec::Av1 if macos => &["libsvtav1", "libaom-av1"],
             VideoCodec::Av1 if hardware => {
                 &["av1_nvenc", "av1_qsv", "av1_amf", "libsvtav1", "libaom-av1"]
             }
-            VideoCodec::Av1 => &["libsvtav1", "libaom-av1", "av1_nvenc", "av1_qsv", "av1_amf"],
+            VideoCodec::Av1 => &["libsvtav1", "libaom-av1"],
             VideoCodec::ProRes4444 | VideoCodec::Vp9Alpha | VideoCodec::Mpeg4 => &[],
         }
     }
@@ -327,6 +329,9 @@ impl VideoCodec {
     /// and what that export found is the answer from then on. Until then
     /// the sheet says nothing about hardware. See [`leads_with_hardware`].
     pub fn hardware_encoded(self, hardware: bool, ten_bit: bool) -> bool {
+        if !hardware {
+            return false;
+        }
         leads_with_hardware(self.linked(hardware, ten_bit), probed, |name| {
             opens_here(self, name)
         })
@@ -335,6 +340,9 @@ impl VideoCodec {
     /// [`VideoCodec::hardware_encoded`] without opening anything: None
     /// while a system encoder it would have to ask has not been asked yet.
     pub fn hardware_encoded_known(self, hardware: bool, ten_bit: bool) -> Option<bool> {
+        if !hardware {
+            return Some(false);
+        }
         let mut unknown = false;
         let answer = leads_with_hardware(self.linked(hardware, ten_bit), probed, |name| {
             probed(name).unwrap_or_else(|| {
@@ -382,6 +390,11 @@ pub enum RateMode {
     /// What every editor's bitrate setting means, and what the export
     /// sheet asks for.
     Average,
+    /// Constant quantisation parameter: `crf` is passed directly as the
+    /// encoder's QP (NVENC `constqp`, QSV `QSCALE`, AMF `cqp`, Kvazaar `qp`,
+    /// or CRF/quality-factor on CPU encoders that expose CRF). `bitrate_kbps`
+    /// is unused.
+    Cqp,
 }
 
 impl RateMode {
@@ -391,11 +404,17 @@ impl RateMode {
             RateMode::Vbr => "vbr",
             RateMode::Cbr => "cbr",
             RateMode::Average => "average",
+            RateMode::Cqp => "cqp",
         }
     }
 
     /// Every mode, in the order a menu lists them.
-    pub const ALL: [RateMode; 3] = [RateMode::Vbr, RateMode::Cbr, RateMode::Average];
+    pub const ALL: [RateMode; 4] = [
+        RateMode::Vbr,
+        RateMode::Cbr,
+        RateMode::Average,
+        RateMode::Cqp,
+    ];
 }
 
 /// Encoder settings.
@@ -993,7 +1012,7 @@ fn allowed_attempts(
     encoder_name: &'static str,
     options: &EncodeOptions,
 ) -> impl Iterator<Item = Attempt> {
-    let software_only = options.software_only;
+    let software_only = options.software_only || !options.hardware;
     attempts(encoder_name)
         .iter()
         .copied()
@@ -1035,6 +1054,7 @@ fn open_video(
     let rated = options.codec.rate_controlled();
     let cbr = rated && options.rate_mode == RateMode::Cbr && options.bitrate_kbps > 0;
     let average = rated && options.rate_mode == RateMode::Average && options.bitrate_kbps > 0;
+    let cqp = rated && options.rate_mode == RateMode::Cqp;
     let mut video = ffmpeg::codec::Context::new_with_codec(codec)
         .encoder()
         .video()
@@ -1120,15 +1140,24 @@ fn open_video(
         }
     };
     if family.steered_by_bitrate() {
-        let kbps = if cbr || average {
-            options.bitrate_kbps
-        } else {
-            implied_kbps(options.codec, options.crf, width, height, rate)
-        };
-        video.set_bit_rate(ceiling(kbps) as usize * 1000);
+        if !(encoder_name == "libkvazaar" && cqp) {
+            let kbps = if cbr || average {
+                options.bitrate_kbps
+            } else {
+                implied_kbps(options.codec, options.crf, width, height, rate)
+            };
+            video.set_bit_rate(ceiling(kbps) as usize * 1000);
+        }
         // Two seconds between keyframes, where MediaCodec's own default
         // is one per second rounded from a GOP of twelve frames.
         video.set_gop((fps.round().max(1.0) * 2.0) as u32);
+    }
+    if family == Family::Qsv && cqp {
+        // SAFETY: `video` owns a live AVCodecContext, and `flags` is a plain field.
+        unsafe {
+            (*video.as_mut_ptr()).flags |= ffmpeg::sys::AV_CODEC_FLAG_QSCALE as i32;
+        }
+        video.set_global_quality(i32::from(options.crf.clamp(1, 51)) * ffmpeg::sys::FF_QP2LAMBDA);
     }
     // VideoToolbox reads a quality from the context alone, as `-q:v` puts
     // it there on the command line: a flag, and the quality as a lambda.
@@ -1212,9 +1241,15 @@ fn open_video(
     // holding the target.
     let bufsize = format!("{}k", options.bitrate_kbps);
     let settings = match encoder_name {
-        // Kvazaar, steered by the bitrate on the context (above). Its own
-        // preset names match x264's, and "medium" is its default; the
-        // export's preset is passed on as it is for the other CPU encoders.
+        // Kvazaar, steered by the bitrate on the context (above), or by
+        // constant QP when CQP mode is requested.
+        "libkvazaar" if cqp => ffmpeg::dict! {
+            "kvazaar-params" => &format!(
+                "preset={},qp={}",
+                kvazaar_preset(&options.preset),
+                options.crf.min(51)
+            ),
+        },
         "libkvazaar" => ffmpeg::dict! {
             "kvazaar-params" => &format!("preset={}", kvazaar_preset(&options.preset)),
         },
@@ -1348,6 +1383,11 @@ fn open_video(
             "maxrate" => peak.as_str(),
             "bufsize" => window.as_str(),
         },
+        _ if family == Family::Nvenc && cqp => ffmpeg::dict! {
+            "preset" => "p5",
+            "rc" => "constqp",
+            "qp" => &options.crf.min(51).to_string(),
+        },
         _ if family == Family::Nvenc => ffmpeg::dict! {
             "preset" => "p5",
             "rc" => "vbr",
@@ -1366,6 +1406,9 @@ fn open_video(
             "b" => bitrate.as_str(),
             "maxrate" => peak.as_str(),
             "bufsize" => window.as_str(),
+        },
+        _ if family == Family::Qsv && cqp => ffmpeg::dict! {
+            "preset" => "medium",
         },
         _ if family == Family::Qsv => ffmpeg::dict! {
             "preset" => "medium",
@@ -3031,7 +3074,21 @@ mod tests {
                     Some(&"libopenh264")
                 );
             }
+            // Disabling hardware must exclude GPU encoders from HEVC and AV1.
+            for codec in [VideoCodec::H264, VideoCodec::Hevc, VideoCodec::Av1] {
+                assert!(
+                    codec
+                        .encoders(false)
+                        .iter()
+                        .all(|name| !Family::of(name).hardware()),
+                    "{codec:?} software list still had hardware encoder"
+                );
+                assert!(!codec.hardware_encoded(false, false));
+                assert_eq!(codec.hardware_encoded_known(false, false), Some(false));
+            }
         }
+        assert_eq!(RateMode::Cqp.name(), "cqp");
+        assert!(RateMode::ALL.contains(&RateMode::Cqp));
 
         assert_eq!(kvazaar_preset("veryfast"), "veryfast");
         assert_eq!(kvazaar_preset("placebo"), "placebo");

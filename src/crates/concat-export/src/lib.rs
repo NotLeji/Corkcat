@@ -588,6 +588,10 @@ pub struct ExportRequest {
     /// say.
     #[serde(default)]
     pub hdr: bool,
+    /// Whether hardware video encoders may be used. True when a request does
+    /// not say.
+    #[serde(default = "yes")]
+    pub hardware: bool,
     /// Original timeline origin when rendering a selection moved to zero.
     /// Preserves the global video frame grid and shader clock; audio, clip
     /// clocks and keyframe fractions keep their local timing.
@@ -2017,7 +2021,7 @@ fn render_picture(
         bitrate_kbps: request.bitrate_kbps,
         ten_bit: request.ten_bit,
         color_range: request.color_range,
-        hardware: true,
+        hardware: request.hardware,
         threads: 0,
         software_only: false,
     };
@@ -2796,7 +2800,7 @@ fn again_in_software(
     frame: i64,
     total: i64,
 ) -> Result<(), String> {
-    if options.software_only || !error.stalled_on_hardware() {
+    if options.software_only || !options.hardware || !error.stalled_on_hardware() {
         return Err(failed_encoding(error, options));
     }
     log::warn!(
@@ -3666,6 +3670,7 @@ pub fn preview_plan(
         color_range: concat_media::ColorRange::Limited,
         color_space,
         hdr: false,
+        hardware: true,
         effect_time_offset: 0.0,
         canvas,
         clips: Vec::new(),
@@ -5001,6 +5006,7 @@ mod tests {
             color_range: concat_media::ColorRange::Limited,
             color_space: ColorSpace::Sdr,
             hdr: false,
+            hardware: true,
             effect_time_offset: 0.0,
             clips: vec![footage.clone()],
             resume: None,
@@ -5090,6 +5096,7 @@ mod tests {
             color_range: concat_media::ColorRange::Limited,
             color_space: ColorSpace::Sdr,
             hdr: false,
+            hardware: true,
             effect_time_offset: 0.0,
             clips: vec![footage],
             resume: None,
@@ -5173,6 +5180,7 @@ mod tests {
             color_range: concat_media::ColorRange::Limited,
             color_space: ColorSpace::Sdr,
             hdr: false,
+            hardware: true,
             effect_time_offset: 0.0,
             clips: vec![footage],
             resume: None,
@@ -5262,6 +5270,7 @@ mod tests {
             color_range: concat_media::ColorRange::Limited,
             color_space: ColorSpace::Sdr,
             hdr: false,
+            hardware: true,
             effect_time_offset: 0.0,
             clips: vec![footage],
             resume: None,
@@ -5366,6 +5375,7 @@ mod tests {
             color_range: concat_media::ColorRange::Limited,
             color_space: ColorSpace::Sdr,
             hdr: false,
+            hardware: true,
             effect_time_offset: 0.0,
             clips: vec![footage.clone(), sound.clone()],
             resume: None,
@@ -5560,6 +5570,7 @@ mod tests {
             color_range: concat_media::ColorRange::Limited,
             color_space: ColorSpace::Sdr,
             hdr: false,
+            hardware: true,
             effect_time_offset: 0.0,
             clips: vec![clip],
             resume: None,
@@ -5676,6 +5687,7 @@ mod tests {
             color_range: concat_media::ColorRange::Limited,
             color_space: ColorSpace::Sdr,
             hdr: false,
+            hardware: true,
             effect_time_offset: 0.0,
             clips: vec![clip],
             resume: None,
@@ -5823,6 +5835,16 @@ mod tests {
         let mut options = EncodeOptions::default();
         assert!(again_in_software(&refused, &mut options, 30, 480).is_err());
         assert!(!cpu_first.software_only && !options.software_only);
+
+        // User-disabled hardware does not retry and does not misreport a hardware stall.
+        let mut user_sw = EncodeOptions {
+            hardware: false,
+            ..EncodeOptions::default()
+        };
+        let err = again_in_software(&stall(true), &mut user_sw, 30, 480)
+            .expect_err("hardware disabled should not retry");
+        assert!(!user_sw.software_only);
+        assert!(!err.contains("failed too"), "{err}");
     }
 
     /// Only Linux is told to install a software renderer: a phone has
@@ -6075,6 +6097,7 @@ mod tests {
             color_range: concat_media::ColorRange::Limited,
             color_space: ColorSpace::Sdr,
             hdr: false,
+            hardware: true,
             effect_time_offset: 0.0,
             clips: pictures.into_iter().chain([sound]).collect(),
             resume: None,

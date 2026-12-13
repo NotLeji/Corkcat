@@ -65,6 +65,12 @@ export struct ExportData {
     /// The codec picked is held to a bitrate; ProRes is not, its profile
     /// sets its rate.
     rate-controlled: bool,
+    /// Constant quantisation parameter (true) vs target average bitrate (false).
+    cqp: bool,
+    /// Constant quantisation parameter (0-51, lower is better quality).
+    qp: float,
+    /// Use platform hardware video encoders when available.
+    hardware: bool,
     ten-bit: bool,
     /// The timeline is HDR, so the file can be written HDR or SDR.
     hdr-timeline: bool,
@@ -297,10 +303,13 @@ component OutputSection inherits DialogSection {
     in property <ExportData> data;
 
     callback rate-changed(index: int);
+    callback rate-mode-changed(cqp: bool);
+    callback qp-changed(qp: float);
     callback bitrate-changed(mbps: float);
     callback codec-changed(index: int);
     callback ten-bit-changed(on: bool);
     callback hdr-changed(on: bool);
+    callback hardware-changed(on: bool);
 
     title: I18n.t("export.output");
 
@@ -385,13 +394,42 @@ component OutputSection inherits DialogSection {
         }
     }
 
+    // Rate control: constant quality (CQP) by default to save space without
+    // guessing bitrates, or target average bitrate in Mbps.
+    if root.data.rate-controlled: DialogRow {
+        label: I18n.t("export.rateControl");
+        Select {
+            current: root.data.cqp ? 0 : 1;
+            options: [I18n.t("export.cqp"), I18n.t("export.bitrate")];
+            changed(index) => { root.rate-mode-changed(index == 0); }
+        }
+    }
+
+    if root.data.rate-controlled && root.data.cqp: DialogRow {
+        label: I18n.t("export.quality");
+        HorizontalLayout {
+            alignment: end;
+            NumberField {
+                width: 120px;
+                value: root.data.qp;
+                minimum: 0;
+                maximum: 51;
+                step: 1;
+                precision: 0;
+                px-per-step: 6px;
+                unit: "QP";
+                changed(value) => { root.qp-changed(value); }
+            }
+        }
+    }
+
     // The bitrate: what this frame and rate are uploaded at (YouTube's
     // recommendation, which every platform takes), or what the footage
     // was recorded at where that is more, until it is dragged, stepped or
     // typed to another. The encoder holds to it as an average, and comes
     // in under on calm footage, so the size on the Export button is about
     // the most it writes; the done line says what it did write.
-    if root.data.rate-controlled: DialogRow {
+    if root.data.rate-controlled && !root.data.cqp: DialogRow {
         label: I18n.t("export.bitrate");
         HorizontalLayout {
             alignment: end;
@@ -405,6 +443,21 @@ component OutputSection inherits DialogSection {
                 px-per-step: 4px;
                 unit: "Mbps";
                 changed(value) => { root.bitrate-changed(value); }
+            }
+        }
+    }
+
+    // Hardware acceleration toggle for codecs that support GPU encoders.
+    if !root.data.keeps-alpha: DialogRow {
+        label: I18n.t("export.hardwareAccel");
+        HorizontalLayout {
+            alignment: end;
+            VerticalLayout {
+                alignment: center;
+                Switch {
+                    checked: root.data.hardware;
+                    toggled(on) => { root.hardware-changed(on); }
+                }
             }
         }
     }
@@ -558,6 +611,7 @@ component ExportFooter inherits VerticalLayout {
             min-width: root.narrow ? 0px : 320px;
             glyph: Glyph.export;
             label: root.data.empty ? I18n.t("export.nothingToExport")
+                : root.data.rate-controlled && root.data.cqp ? I18n.t("common.export")
                 : I18n.t("export.exportEstimate") + root.data.size-chosen;
             enabled: !root.data.empty && root.data.name != "";
             clicked => { root.begin(); }
@@ -600,9 +654,12 @@ export component ExportDialog inherits Rectangle {
     callback name-edited(name: string);
     callback browse();
     callback rate-changed(index: int);
+    callback rate-mode-changed(cqp: bool);
+    callback qp-changed(qp: float);
     callback codec-changed(index: int);
     callback ten-bit-changed(on: bool);
     callback hdr-changed(on: bool);
+    callback hardware-changed(on: bool);
     callback bitrate-changed(mbps: float);
     callback begin();
     callback cancel();
@@ -734,10 +791,13 @@ export component ExportDialog inherits Rectangle {
                         if !root.running: OutputSection {
                             data: root.data;
                             bitrate-changed(mbps) => { root.bitrate-changed(mbps); }
+                            rate-mode-changed(cqp) => { root.rate-mode-changed(cqp); }
+                            qp-changed(qp) => { root.qp-changed(qp); }
                             rate-changed(index) => { root.rate-changed(index); }
                             codec-changed(index) => { root.codec-changed(index); }
                             ten-bit-changed(on) => { root.ten-bit-changed(on); }
                             hdr-changed(on) => { root.hdr-changed(on); }
+                            hardware-changed(on) => { root.hardware-changed(on); }
                         }
                     }
 
@@ -773,10 +833,13 @@ export component ExportDialog inherits Rectangle {
                                 first: true;
                                 data: root.data;
                                 bitrate-changed(mbps) => { root.bitrate-changed(mbps); }
+                                rate-mode-changed(cqp) => { root.rate-mode-changed(cqp); }
+                                qp-changed(qp) => { root.qp-changed(qp); }
                                 rate-changed(index) => { root.rate-changed(index); }
                                 codec-changed(index) => { root.codec-changed(index); }
                                 ten-bit-changed(on) => { root.ten-bit-changed(on); }
                                 hdr-changed(on) => { root.hdr-changed(on); }
+                                hardware-changed(on) => { root.hardware-changed(on); }
                             }
                         }
                     }
@@ -808,10 +871,13 @@ export component ExportDialog inherits Rectangle {
                                 first: true;
                                 data: root.data;
                                 bitrate-changed(mbps) => { root.bitrate-changed(mbps); }
+                                rate-mode-changed(cqp) => { root.rate-mode-changed(cqp); }
+                                qp-changed(qp) => { root.qp-changed(qp); }
                                 rate-changed(index) => { root.rate-changed(index); }
                                 codec-changed(index) => { root.codec-changed(index); }
                                 ten-bit-changed(on) => { root.ten-bit-changed(on); }
                                 hdr-changed(on) => { root.hdr-changed(on); }
+                                hardware-changed(on) => { root.hardware-changed(on); }
                             }
                         }
 
