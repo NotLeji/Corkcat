@@ -77,6 +77,7 @@ SAME_KEYS = {
     "controls.hertz",
     "controls.kelvin",
     "export.cbr",
+    "export.cqp",
     "export.vbr",
     "studio.lut",
 }

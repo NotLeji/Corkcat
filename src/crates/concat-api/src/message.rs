@@ -681,6 +681,15 @@ pub struct ExportSpec {
     /// SDR timeline.
     #[serde(default)]
     pub hdr: Option<bool>,
+    /// Rate control mode: "vbr" (default), "cqp", "average", or "cbr".
+    #[serde(default)]
+    pub rate_mode: Option<String>,
+    /// Target bitrate in kbps, used when `rate_mode` is "average" or "cbr".
+    #[serde(default)]
+    pub bitrate_kbps: Option<u32>,
+    /// Whether hardware video encoders may be used. True when absent.
+    #[serde(default)]
+    pub hardware: Option<bool>,
 }
 
 /// The project as it stands after a change: the document in its file's

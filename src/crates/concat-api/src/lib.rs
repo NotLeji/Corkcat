@@ -1022,6 +1022,17 @@ impl Api {
                 ApiError::invalid(format!("unknown colour range {name:?}: limited or full"))
             })?,
         };
+        let rate_mode = match spec.rate_mode.as_deref() {
+            None => export::RateMode::Vbr,
+            Some(name) => export::RateMode::ALL
+                .into_iter()
+                .find(|mode| mode.name() == name)
+                .ok_or_else(|| {
+                    ApiError::invalid(format!(
+                        "unknown rate mode {name:?}: vbr, cqp, average or cbr"
+                    ))
+                })?,
+        };
         let host_spec = export::ExportSpec {
             output: spec.output.clone(),
             crf: spec.crf.unwrap_or(DEFAULT_CRF),
@@ -1031,10 +1042,11 @@ impl Api {
                 .unwrap_or_else(|| DEFAULT_PRESET.to_owned()),
             codec,
             ten_bit: spec.ten_bit.unwrap_or(false),
-            rate_mode: export::RateMode::Vbr,
-            bitrate_kbps: 0,
+            rate_mode,
+            bitrate_kbps: spec.bitrate_kbps.unwrap_or(0),
             color_range,
             hdr,
+            hardware: spec.hardware.unwrap_or(true),
         };
 
         let project_path = session.path().to_owned();

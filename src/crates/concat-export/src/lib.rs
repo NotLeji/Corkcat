@@ -565,12 +565,12 @@ pub struct ExportRequest {
     /// Ten bits a channel rather than eight.
     #[serde(default)]
     pub ten_bit: bool,
-    /// VBR (the CRF carries the quality) or CBR (the bitrate is the
-    /// target). VBR when a request does not say.
+    /// Rate control mode: VBR (CRF quality), CQP (constant QP), Average
+    /// (target average bitrate), or CBR (constant bitrate). VBR when omitted.
     #[serde(default, deserialize_with = "rate_mode_by_name")]
     pub rate_mode: RateMode,
-    /// Target bitrate in kbps, used when `rate_mode` is CBR. Zero means
-    /// "not set" and the encoder falls back to VBR.
+    /// Target bitrate in kbps, used when `rate_mode` is Average or CBR. Zero
+    /// means "not set" and the encoder falls back to VBR/quality.
     #[serde(default)]
     pub bitrate_kbps: u32,
     /// The levels the file is written in and tagged with, by name:
@@ -588,6 +588,10 @@ pub struct ExportRequest {
     /// say.
     #[serde(default)]
     pub hdr: bool,
+    /// Whether hardware video encoders may be used. True when a request does
+    /// not say.
+    #[serde(default = "yes")]
+    pub hardware: bool,
     /// Original timeline origin when rendering a selection moved to zero.
     /// Preserves the global video frame grid and shader clock; audio, clip
     /// clocks and keyframe fractions keep their local timing.
@@ -2017,7 +2021,7 @@ fn render_picture(
         bitrate_kbps: request.bitrate_kbps,
         ten_bit: request.ten_bit,
         color_range: request.color_range,
-        hardware: true,
+        hardware: request.hardware,
         threads: 0,
         software_only: false,
     };
@@ -2796,7 +2800,7 @@ fn again_in_software(
     frame: i64,
     total: i64,
 ) -> Result<(), String> {
-    if options.software_only || !error.stalled_on_hardware() {
+    if options.software_only || !options.hardware || !error.stalled_on_hardware() {
         return Err(failed_encoding(error, options));
     }
     log::warn!(
@@ -3666,6 +3670,7 @@ pub fn preview_plan(
         color_range: concat_media::ColorRange::Limited,
         color_space,
         hdr: false,
+        hardware: true,
         effect_time_offset: 0.0,
         canvas,
         clips: Vec::new(),
@@ -5001,6 +5006,7 @@ mod tests {
             color_range: concat_media::ColorRange::Limited,
             color_space: ColorSpace::Sdr,
             hdr: false,
+            hardware: true,
             effect_time_offset: 0.0,
             clips: vec![footage.clone()],
             resume: None,
@@ -5090,6 +5096,7 @@ mod tests {
             color_range: concat_media::ColorRange::Limited,
             color_space: ColorSpace::Sdr,
             hdr: false,
+            hardware: true,
             effect_time_offset: 0.0,
             clips: vec![footage],
             resume: None,
@@ -5173,6 +5180,7 @@ mod tests {
             color_range: concat_media::ColorRange::Limited,
             color_space: ColorSpace::Sdr,
             hdr: false,
+            hardware: true,
             effect_time_offset: 0.0,
             clips: vec![footage],
             resume: None,
@@ -5262,6 +5270,7 @@ mod tests {
             color_range: concat_media::ColorRange::Limited,
             color_space: ColorSpace::Sdr,
             hdr: false,
+            hardware: true,
             effect_time_offset: 0.0,
             clips: vec![footage],
             resume: None,
@@ -5366,6 +5375,7 @@ mod tests {
             color_range: concat_media::ColorRange::Limited,
             color_space: ColorSpace::Sdr,
             hdr: false,
+            hardware: true,
             effect_time_offset: 0.0,
             clips: vec![footage.clone(), sound.clone()],
             resume: None,
@@ -5499,11 +5509,30 @@ mod tests {
             return;
         };
         assert!(
-            matches!(recovered(DEVICE_LOSSES, Delivery { hdr: false, deep_sdr: false }, dead, false), Drawer::Cpu(_)),
+            matches!(
+                recovered(
+                    DEVICE_LOSSES,
+                    Delivery {
+                        hdr: false,
+                        deep_sdr: false
+                    },
+                    dead,
+                    false
+                ),
+                Drawer::Cpu(_)
+            ),
             "a third loss goes on on the CPU"
         );
         let dead = WgpuCompositor::new().expect("it opened a moment ago");
-        let fresh = on_gpu(recovered(1, Delivery { hdr: true, deep_sdr: false }, dead, false));
+        let fresh = on_gpu(recovered(
+            1,
+            Delivery {
+                hdr: true,
+                deep_sdr: false,
+            },
+            dead,
+            false,
+        ));
         assert!(!fresh.lost(), "a machine that draws opens another device");
     }
 
@@ -5560,6 +5589,7 @@ mod tests {
             color_range: concat_media::ColorRange::Limited,
             color_space: ColorSpace::Sdr,
             hdr: false,
+            hardware: true,
             effect_time_offset: 0.0,
             clips: vec![clip],
             resume: None,
@@ -5676,6 +5706,7 @@ mod tests {
             color_range: concat_media::ColorRange::Limited,
             color_space: ColorSpace::Sdr,
             hdr: false,
+            hardware: true,
             effect_time_offset: 0.0,
             clips: vec![clip],
             resume: None,
@@ -5733,12 +5764,28 @@ mod tests {
             eprintln!("no adapter here; skipped");
             return;
         };
-        let again = on_gpu(recovered(1, Delivery { hdr: false, deep_sdr: false }, window.sibling(), true));
+        let again = on_gpu(recovered(
+            1,
+            Delivery {
+                hdr: false,
+                deep_sdr: false,
+            },
+            window.sibling(),
+            true,
+        ));
         assert!(!again.lost(), "a sibling opens on a live device");
         let (was, now) = (window.adapter_info(), again.adapter_info());
         assert_eq!((was.name, was.backend), (now.name, now.backend));
         if WgpuCompositor::software().is_some() {
-            let slow = on_gpu(recovered(2, Delivery { hdr: false, deep_sdr: false }, window.sibling(), true));
+            let slow = on_gpu(recovered(
+                2,
+                Delivery {
+                    hdr: false,
+                    deep_sdr: false,
+                },
+                window.sibling(),
+                true,
+            ));
             assert!(slow.on_software_adapter(), "the software adapter opens");
         }
     }
@@ -5755,7 +5802,15 @@ mod tests {
             return;
         };
         first.lose_device();
-        let next = on_gpu(recovered(1, Delivery { hdr: false, deep_sdr: false }, first, false));
+        let next = on_gpu(recovered(
+            1,
+            Delivery {
+                hdr: false,
+                deep_sdr: false,
+            },
+            first,
+            false,
+        ));
         assert!(!next.lost(), "the export draws on a live device");
         let plan = concat_render::FramePlan::empty(32, 18);
         assert!(
@@ -5823,6 +5878,16 @@ mod tests {
         let mut options = EncodeOptions::default();
         assert!(again_in_software(&refused, &mut options, 30, 480).is_err());
         assert!(!cpu_first.software_only && !options.software_only);
+
+        // User-disabled hardware does not retry and does not misreport a hardware stall.
+        let mut user_sw = EncodeOptions {
+            hardware: false,
+            ..EncodeOptions::default()
+        };
+        let err = again_in_software(&stall(true), &mut user_sw, 30, 480)
+            .expect_err("hardware disabled should not retry");
+        assert!(!user_sw.software_only);
+        assert!(!err.contains("failed too"), "{err}");
     }
 
     /// Only Linux is told to install a software renderer: a phone has
@@ -6075,6 +6140,7 @@ mod tests {
             color_range: concat_media::ColorRange::Limited,
             color_space: ColorSpace::Sdr,
             hdr: false,
+            hardware: true,
             effect_time_offset: 0.0,
             clips: pictures.into_iter().chain([sound]).collect(),
             resume: None,

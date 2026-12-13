@@ -386,9 +386,12 @@ export component App inherits Window {
     callback export-name-edited(name: string);
     callback export-browse();
     callback export-rate-changed(index: int);
+    callback export-rate-mode-changed(cqp: bool);
+    callback export-qp-changed(qp: float);
     callback export-codec-changed(index: int);
     callback export-ten-bit-changed(on: bool);
     callback export-hdr-changed(on: bool);
+    callback export-hardware-changed(on: bool);
     callback export-bitrate-changed(mbps: float);
     callback export-start();
     callback export-cancel();
@@ -981,9 +984,12 @@ export component App inherits Window {
         name-edited(name) => { root.export-name-edited(name); }
         browse => { root.export-browse(); }
         rate-changed(index) => { root.export-rate-changed(index); }
+        rate-mode-changed(cqp) => { root.export-rate-mode-changed(cqp); }
+        qp-changed(qp) => { root.export-qp-changed(qp); }
         codec-changed(index) => { root.export-codec-changed(index); }
         ten-bit-changed(on) => { root.export-ten-bit-changed(on); }
         hdr-changed(on) => { root.export-hdr-changed(on); }
+        hardware-changed(on) => { root.export-hardware-changed(on); }
         bitrate-changed(mbps) => { root.export-bitrate-changed(mbps); }
         begin => { root.export-start(); }
         cancel => { root.export-cancel(); }

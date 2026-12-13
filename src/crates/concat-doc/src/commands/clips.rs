@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::id::TypedId;
 use crate::model::{
     Content, Effect, Enhanced, Entry, Item, ItemId, LaneId, Link, LinkKind, Media, MediaCut,
-    MediaId, MediaKind, Picture, ShapeStyle, Sound, Take, Title,
+    MediaId, MediaKind, Picture, SequenceId, ShapeStyle, Sound, Take, Title,
 };
 use crate::time::{Tick, TickDur, TickLen};
 
@@ -53,6 +53,46 @@ impl Ed<'_> {
         Ok(item)
     }
 
+    /// When a video file carries multiple audio streams (e.g., OBS multitrack
+    /// recordings), Track 1 stays on the video clip and Tracks 2..N are placed
+    /// on free lanes as independent `Take::Sound` clips so every track is
+    /// visible, audible, and editable without disrupting Track 1 detach/reattach.
+    fn spawn_extra_audio_tracks(
+        &mut self,
+        media: MediaId,
+        sequence: SequenceId,
+        start: Tick,
+        len: TickLen,
+    ) -> Result<(), CommandError> {
+        let file = self.media(media)?;
+        if file.kind != MediaKind::Video || !file.has_sound || file.streams.len() <= 1 {
+            return Ok(());
+        }
+        for (idx, stream) in file.streams.iter().enumerate().skip(1) {
+            let lane = lanes(self.d, sequence)
+                .into_iter()
+                .find(|lane| is_free(self.d, *lane, start, len, &[]));
+            let lane = match lane {
+                Some(lane) => lane,
+                None => self.new_lane(sequence, Stack::Top)?,
+            };
+            let mut cut = MediaCut::whole(media);
+            cut.take = Take::Sound;
+            cut.stream = Some(stream.index);
+            let mut sound = Item::new(lane, start, len, Content::Media(cut));
+            let label = if !stream.title.trim().is_empty() {
+                stream.title.trim().to_owned()
+            } else if !stream.language.trim().is_empty() {
+                stream.language.trim().to_owned()
+            } else {
+                format!("Track {}", idx + 1)
+            };
+            sound.name = format!("{} · {label}", file.name);
+            self.insert_item(sound)?;
+        }
+        Ok(())
+    }
+
     /// `addClip`.
     pub(crate) fn add_clip(
         &mut self,
@@ -72,7 +112,10 @@ impl Ed<'_> {
                 item.lane = self.new_lane(sequence, Stack::Above(lane))?;
             }
         }
-        self.insert_item(item)
+        let len = item.len;
+        let id = self.insert_item(item)?;
+        self.spawn_extra_audio_tracks(media, sequence, start, len)?;
+        Ok(id)
     }
 
     /// `addClipAtFirstFree`.
@@ -86,7 +129,9 @@ impl Ed<'_> {
         let len = length_of(&*self.media(media)?);
         let lane = self.first_free(sequence, start, len)?;
         let item = self.cut(media, lane, start)?;
-        self.insert_item(item)
+        let id = self.insert_item(item)?;
+        self.spawn_extra_audio_tracks(media, sequence, start, len)?;
+        Ok(id)
     }
 
     /// `addClipsInSequence`.
@@ -120,8 +165,11 @@ impl Ed<'_> {
                 let lane = self.first_free(sequence, at, total)?;
                 for file in media {
                     let item = self.cut(*file, lane, at)?;
-                    at += item.len;
+                    let item_start = at;
+                    let item_len = item.len;
+                    at += item_len;
                     made.push(self.insert_item(item)?);
+                    self.spawn_extra_audio_tracks(*file, sequence, item_start, item_len)?;
                 }
             }
         }

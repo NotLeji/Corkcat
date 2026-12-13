@@ -382,6 +382,7 @@ impl Pcm {
 
     /// One sample as a float in [-1, 1]. Out of range reads are silence,
     /// before the first frame as after the last.
+    #[cfg(test)]
     fn sample(&self, frame: i64, channel: usize) -> f32 {
         let Ok(frame) = u64::try_from(frame) else {
             return 0.0;
@@ -392,6 +393,80 @@ impl Pcm {
         let at = self.start + (frame as usize * 2 + channel) * 2;
         let raw = i16::from_le_bytes([self.map[at], self.map[at + 1]]);
         f32::from(raw) / 32768.0
+    }
+
+    /// One stereo frame as floats in [-1, 1]. Out of range reads are silence.
+    #[inline]
+    fn stereo(&self, frame: i64) -> (f32, f32) {
+        let Ok(frame) = u64::try_from(frame) else {
+            return (0.0, 0.0);
+        };
+        if frame >= self.frames {
+            return (0.0, 0.0);
+        }
+        let at = self.start + frame as usize * 4;
+        let left = i16::from_le_bytes([self.map[at], self.map[at + 1]]);
+        let right = i16::from_le_bytes([self.map[at + 2], self.map[at + 3]]);
+        (
+            f32::from(left) * (1.0 / 32768.0),
+            f32::from(right) * (1.0 / 32768.0),
+        )
+    }
+
+    /// Linearly interpolated stereo sample at `local` seconds into a clip.
+    #[inline]
+    fn stereo_lerp(&self, local: f64, lead: i64) -> (f32, f32) {
+        let read = local * f64::from(PCM_RATE);
+        let idx = read.floor() as i64 + lead;
+        let fraction = (read - read.floor()) as f32;
+        let (l0, r0) = self.stereo(idx);
+        let (l1, r1) = self.stereo(idx + 1);
+        (
+            l0 * (1.0 - fraction) + l1 * fraction,
+            r0 * (1.0 - fraction) + r1 * fraction,
+        )
+    }
+
+    /// Adds consecutive stereo frames from `start_frame` scaled by constant
+    /// `gain` directly from the mapped WAV slice without per-sample bounds checks.
+    fn mix_aligned_gain(
+        &self,
+        start_frame: i64,
+        gain: f32,
+        out_left: &mut [f32],
+        out_right: &mut [f32],
+    ) {
+        let count = out_left.len().min(out_right.len());
+        if count == 0 {
+            return;
+        }
+        let skip_head = if start_frame < 0 {
+            start_frame.unsigned_abs().min(count as u64) as usize
+        } else {
+            0
+        };
+        if skip_head >= count {
+            return;
+        }
+        let src_start = (start_frame + skip_head as i64) as u64;
+        if src_start >= self.frames {
+            return;
+        }
+        let available = (self.frames - src_start).min((count - skip_head) as u64) as usize;
+        let bytes = self.frames_bytes(src_start, available as u64);
+        let scale = gain * (1.0 / 32768.0);
+        let dst_l = &mut out_left[skip_head..skip_head + available];
+        let dst_r = &mut out_right[skip_head..skip_head + available];
+        for ((chunk, l), r) in bytes
+            .chunks_exact(4)
+            .zip(dst_l.iter_mut())
+            .zip(dst_r.iter_mut())
+        {
+            let left = i16::from_le_bytes([chunk[0], chunk[1]]);
+            let right = i16::from_le_bytes([chunk[2], chunk[3]]);
+            *l += f32::from(left) * scale;
+            *r += f32::from(right) * scale;
+        }
     }
 
     /// The bytes of `count` frames from `from`, as many as there are.
@@ -810,6 +885,9 @@ pub struct Playback {
     /// Monotonic use counter feeding `CacheEntry::last_used`.
     tick: AtomicU64,
     decoding: Mutex<HashSet<String>>,
+    /// Decode keys that already failed so edits do not re-queue and re-toast
+    /// the same broken or audio-less clip repeatedly.
+    failed_keys: Mutex<HashSet<String>>,
     /// What the timeline currently wants audible.
     specs: Mutex<Vec<ClipSpec>>,
     /// The project whose cache the disk GC sweeps; set by `set_clips`.
@@ -887,6 +965,7 @@ impl Playback {
             cache: Mutex::new(HashMap::new()),
             tick: AtomicU64::new(0),
             decoding: Mutex::new(HashSet::new()),
+            failed_keys: Mutex::new(HashSet::new()),
             specs: Mutex::new(Vec::new()),
             project: Mutex::new(None),
             sweeping: AtomicBool::new(false),
@@ -985,6 +1064,9 @@ impl Playback {
         for spec in specs {
             let key = decode_key(&spec);
             if locked(&self.cache).contains_key(&key) {
+                continue;
+            }
+            if locked(&self.failed_keys).contains(&key) {
                 continue;
             }
             if !locked(&self.decoding).insert(key.clone()) {
@@ -1163,10 +1245,13 @@ fn decode_worker(playback: &Arc<Playback>) {
                     },
                 );
             }
-            Err(error) => report(
-                playback.events.as_ref(),
-                format!("audio decode failed for {}: {error}", job.spec.path),
-            ),
+            Err(error) => {
+                locked(&playback.failed_keys).insert(job.key.clone());
+                report(
+                    playback.events.as_ref(),
+                    format!("audio decode failed for {}: {error}", job.spec.path),
+                );
+            }
         }
         locked(&playback.decoding).remove(&job.key);
         playback.resync();
@@ -1554,12 +1639,12 @@ fn supervise_stream(
             .ok_or_else(|| "no audio output device".to_owned())
             .and_then(|device| {
                 let name = crate::record::device_name(&device).unwrap_or_default();
-                build_stream(&device, &rx, &shared, &events, &last_active).map(|s| (s, name))
+                build_stream(&device, &rx, &shared, &last_active).map(|s| (s, name))
             });
 
         match built {
             Ok((stream, device_name)) => {
-                backoff = std::time::Duration::from_secs(1);
+                let started = std::time::Instant::now();
                 reported_missing = false;
                 // The stored position is brought up to where the wall has
                 // the clock before the stream's word is waited for, so the
@@ -1569,20 +1654,25 @@ fn supervise_stream(
                 shared.driven.store(true, Ordering::Relaxed);
 
                 // Watch for the two reasons to rebuild: the stream reported
-                // an error, or the default device is no longer the one the
-                // stream was built on (headphones unplugged, output switched
-                // in system settings).
+                // a fatal error, or the default device is no longer the one
+                // the stream was built on (headphones unplugged, output
+                // switched in system settings).
                 let failed = stream.failed;
                 let _stream = stream.stream;
+                let mut stream_failed = false;
+                let mut poll_ticks: u8 = 0;
                 loop {
-                    std::thread::sleep(std::time::Duration::from_millis(1000));
+                    std::thread::sleep(std::time::Duration::from_millis(500));
                     if failed.load(Ordering::Relaxed) {
-                        report(
-                            events.as_ref(),
-                            "audio stream failed; rebuilding".to_owned(),
-                        );
+                        log::warn!("audio stream failed; rebuilding");
+                        stream_failed = true;
                         break;
                     }
+                    poll_ticks = poll_ticks.wrapping_add(1);
+                    if poll_ticks < 6 {
+                        continue;
+                    }
+                    poll_ticks = 0;
                     let current = cpal::default_host()
                         .default_output_device()
                         .and_then(|d| crate::record::device_name(&d));
@@ -1599,6 +1689,13 @@ fn supervise_stream(
                 // has it, from where this one left it.
                 shared.driven.store(false, Ordering::Relaxed);
                 // `_stream` drops here, releasing the device before rebuild.
+                drop(_stream);
+                if stream_failed && started.elapsed() < std::time::Duration::from_secs(5) {
+                    std::thread::sleep(backoff);
+                    backoff = (backoff * 2).min(std::time::Duration::from_secs(30));
+                } else {
+                    backoff = std::time::Duration::from_secs(1);
+                }
             }
             Err(error) => {
                 // Once, not every retry: a machine with no sound card would
@@ -1646,34 +1743,283 @@ struct BuiltStream {
     failed: Arc<AtomicBool>,
 }
 
+/// Control-rate stride (frames) for smooth gain envelopes (fades and volume
+/// curves). 32 frames at 48 kHz is ~0.67 ms — inaudible versus per-sample
+/// evaluation while cutting keyframe Bezier solves by 32x.
+const GAIN_STRIDE: usize = 32;
+
+/// Whether a cpal stream error is transient or informational and should NOT
+/// tear down the stream or surface an error popup.
+fn is_non_fatal_stream_error(kind: cpal::ErrorKind) -> bool {
+    matches!(
+        kind,
+        cpal::ErrorKind::Xrun | cpal::ErrorKind::DeviceChanged | cpal::ErrorKind::RealtimeDenied
+    )
+}
+
+/// Mixes every clip overlapping `[start, start + frame_count / sample_rate)`
+/// into `mix_left` and `mix_right`, reusing their allocations across callbacks.
+fn mix_block(
+    clips: &[ActiveClip],
+    start: f64,
+    sample_rate: u32,
+    frame_count: usize,
+    mix_left: &mut Vec<f32>,
+    mix_right: &mut Vec<f32>,
+) {
+    mix_left.clear();
+    mix_left.resize(frame_count, 0.0);
+    mix_right.clear();
+    mix_right.resize(frame_count, 0.0);
+    if frame_count == 0 || sample_rate == 0 {
+        return;
+    }
+
+    let step = 1.0 / f64::from(sample_rate);
+    let buf_end = start + frame_count as f64 * step;
+    let native_rate = sample_rate == PCM_RATE;
+
+    for clip in clips {
+        if clip.duration <= 0.0 {
+            continue;
+        }
+        let clip_end = clip.start + clip.duration;
+        if clip_end <= start || clip.start >= buf_end {
+            continue;
+        }
+        let overlap_start = start.max(clip.start);
+        let overlap_end = buf_end.min(clip_end);
+        if clip
+            .covered
+            .iter()
+            .any(|&(from, to)| overlap_start >= from && overlap_end <= to)
+        {
+            continue;
+        }
+
+        let mut first = if clip.start <= start {
+            0
+        } else {
+            ((clip.start - start) / step).floor().max(0.0) as usize
+        };
+        while first < frame_count && (start + first as f64 * step - clip.start) < 0.0 {
+            first += 1;
+        }
+        let mut end = if clip_end >= buf_end {
+            frame_count
+        } else {
+            (((clip_end - start) / step).ceil().max(0.0) as usize).min(frame_count)
+        };
+        while end > first && (start + (end - 1) as f64 * step - clip.start) >= clip.duration {
+            end -= 1;
+        }
+        if first >= end {
+            continue;
+        }
+
+        let local_first = start + first as f64 * step - clip.start;
+        let local_last = start + (end - 1) as f64 * step - clip.start;
+        let has_covered_edge = clip
+            .covered
+            .iter()
+            .any(|&(from, to)| overlap_start < to && overlap_end > from);
+        let in_fade_in = clip.fade_in > 0.0 && local_first < clip.fade_in;
+        let in_fade_out = clip.fade_out > 0.0 && local_last > clip.duration - clip.fade_out;
+        let constant_gain =
+            clip.volume_curve.is_empty() && !has_covered_edge && !in_fade_in && !in_fade_out;
+
+        let pcm = &clip.pcm;
+        if constant_gain {
+            let gain = clip.volume.max(0.0);
+            if gain <= 0.0 {
+                continue;
+            }
+            if native_rate {
+                let read0 = local_first * f64::from(PCM_RATE);
+                let base = read0.floor() as i64 + clip.lead;
+                let fraction = (read0 - read0.floor()) as f32;
+                if fraction < 1e-4 {
+                    pcm.mix_aligned_gain(
+                        base,
+                        gain,
+                        &mut mix_left[first..end],
+                        &mut mix_right[first..end],
+                    );
+                } else if fraction > 1.0 - 1e-4 {
+                    pcm.mix_aligned_gain(
+                        base + 1,
+                        gain,
+                        &mut mix_left[first..end],
+                        &mut mix_right[first..end],
+                    );
+                } else {
+                    let w0 = gain * (1.0 - fraction);
+                    let w1 = gain * fraction;
+                    for (k, (l_out, r_out)) in mix_left[first..end]
+                        .iter_mut()
+                        .zip(&mut mix_right[first..end])
+                        .enumerate()
+                    {
+                        let idx = base + k as i64;
+                        let (l0, r0) = pcm.stereo(idx);
+                        let (l1, r1) = pcm.stereo(idx + 1);
+                        *l_out += l0 * w0 + l1 * w1;
+                        *r_out += r0 * w0 + r1 * w1;
+                    }
+                }
+            } else {
+                for (k, (l_out, r_out)) in mix_left[first..end]
+                    .iter_mut()
+                    .zip(&mut mix_right[first..end])
+                    .enumerate()
+                {
+                    let local = start + (first + k) as f64 * step - clip.start;
+                    let (l, r) = pcm.stereo_lerp(local, clip.lead);
+                    *l_out += gain * l;
+                    *r_out += gain * r;
+                }
+            }
+            continue;
+        }
+
+        if has_covered_edge {
+            for (k, (l_out, r_out)) in mix_left[first..end]
+                .iter_mut()
+                .zip(&mut mix_right[first..end])
+                .enumerate()
+            {
+                let local = start + (first + k) as f64 * step - clip.start;
+                let gain = gain_at(clip, local);
+                if gain <= 0.0 {
+                    continue;
+                }
+                let (l, r) = pcm.stereo_lerp(local, clip.lead);
+                *l_out += gain * l;
+                *r_out += gain * r;
+            }
+            continue;
+        }
+
+        let mut chunk_start = first;
+        while chunk_start < end {
+            let chunk_end = (chunk_start + GAIN_STRIDE).min(end);
+            let local_a = start + chunk_start as f64 * step - clip.start;
+            let local_b = start + (chunk_end - 1) as f64 * step - clip.start;
+            let g0 = gain_at(clip, local_a);
+            let g1 = gain_at(clip, local_b);
+            if g0 <= 0.0 && g1 <= 0.0 {
+                chunk_start = chunk_end;
+                continue;
+            }
+            let len = chunk_end - chunk_start;
+            let dg = if len > 1 {
+                (g1 - g0) / (len - 1) as f32
+            } else {
+                0.0
+            };
+            if native_rate {
+                let read0 = local_a * f64::from(PCM_RATE);
+                let base = read0.floor() as i64 + clip.lead;
+                let fraction = (read0 - read0.floor()) as f32;
+                let aligned = !(1e-4..=1.0 - 1e-4).contains(&fraction);
+                let aligned_base = if fraction > 1.0 - 1e-4 {
+                    base + 1
+                } else {
+                    base
+                };
+                for (k, (l_out, r_out)) in mix_left[chunk_start..chunk_end]
+                    .iter_mut()
+                    .zip(&mut mix_right[chunk_start..chunk_end])
+                    .enumerate()
+                {
+                    let gain = g0 + dg * k as f32;
+                    if aligned {
+                        let (l, r) = pcm.stereo(aligned_base + k as i64);
+                        *l_out += gain * l;
+                        *r_out += gain * r;
+                    } else {
+                        let idx = base + k as i64;
+                        let (l0, r0) = pcm.stereo(idx);
+                        let (l1, r1) = pcm.stereo(idx + 1);
+                        *l_out += gain * (l0 * (1.0 - fraction) + l1 * fraction);
+                        *r_out += gain * (r0 * (1.0 - fraction) + r1 * fraction);
+                    }
+                }
+            } else {
+                for (k, (l_out, r_out)) in mix_left[chunk_start..chunk_end]
+                    .iter_mut()
+                    .zip(&mut mix_right[chunk_start..chunk_end])
+                    .enumerate()
+                {
+                    let gain = g0 + dg * k as f32;
+                    let local = start + (chunk_start + k) as f64 * step - clip.start;
+                    let (l, r) = pcm.stereo_lerp(local, clip.lead);
+                    *l_out += gain * l;
+                    *r_out += gain * r;
+                }
+            }
+            chunk_start = chunk_end;
+        }
+    }
+}
+
+/// Chooses the output stream configuration; on Linux ALSA, requests a safe
+/// 1024-frame buffer when the device exposes a range to reduce XRUNs under
+/// multitrack load.
+#[cfg(target_os = "linux")]
+fn stream_config(supported: cpal::SupportedStreamConfig) -> cpal::StreamConfig {
+    let buffer_size = match *supported.buffer_size() {
+        cpal::SupportedBufferSize::Range { min, max } => {
+            cpal::BufferSize::Fixed(1024u32.clamp(min, max))
+        }
+        cpal::SupportedBufferSize::Unknown => cpal::BufferSize::Default,
+    };
+    let mut config: cpal::StreamConfig = supported.into();
+    config.buffer_size = buffer_size;
+    config
+}
+
+#[cfg(not(target_os = "linux"))]
+fn stream_config(supported: cpal::SupportedStreamConfig) -> cpal::StreamConfig {
+    supported.into()
+}
+
 /// Builds and starts one output stream on `device`, seeded with the current
 /// clip set and clock so a rebuild resumes where the last stream stopped.
 fn build_stream(
     device: &cpal::Device,
     rx: &Arc<Mutex<mpsc::Receiver<Msg>>>,
     shared: &Arc<Shared>,
-    events: &Arc<dyn PlaybackEvents>,
     last_active: &Arc<Mutex<Vec<ActiveClip>>>,
 ) -> Result<BuiltStream, String> {
     use cpal::traits::DeviceTrait;
 
-    let config = device
+    let supported = device
         .default_output_config()
         .map_err(|error| format!("no default output config: {error}"))?;
-    let sample_format = config.sample_format();
-    let config: cpal::StreamConfig = config.into();
+    let sample_format = supported.sample_format();
+    let config = stream_config(supported);
 
-    match sample_format {
-        cpal::SampleFormat::F32 => {
-            stream_for::<f32>(device, &config, rx, shared, events, last_active)
-        }
-        cpal::SampleFormat::I16 => {
-            stream_for::<i16>(device, &config, rx, shared, events, last_active)
-        }
-        cpal::SampleFormat::U16 => {
-            stream_for::<u16>(device, &config, rx, shared, events, last_active)
-        }
+    let open = |cfg: &cpal::StreamConfig| match sample_format {
+        cpal::SampleFormat::F32 => stream_for::<f32>(device, cfg, rx, shared, last_active),
+        cpal::SampleFormat::I16 => stream_for::<i16>(device, cfg, rx, shared, last_active),
+        cpal::SampleFormat::U16 => stream_for::<u16>(device, cfg, rx, shared, last_active),
         other => Err(format!("unsupported sample format {other:?}")),
+    };
+    match open(&config) {
+        Ok(built) => Ok(built),
+        Err(first_err) if config.buffer_size != cpal::BufferSize::Default => {
+            log::debug!(
+                "audio stream failed with {:?} ({first_err}); falling back to default buffer size",
+                config.buffer_size
+            );
+            let fallback = cpal::StreamConfig {
+                buffer_size: cpal::BufferSize::Default,
+                ..config
+            };
+            open(&fallback)
+        }
+        Err(err) => Err(err),
     }
 }
 
@@ -1682,7 +2028,6 @@ fn stream_for<T>(
     config: &cpal::StreamConfig,
     rx: &Arc<Mutex<mpsc::Receiver<Msg>>>,
     shared: &Arc<Shared>,
-    events: &Arc<dyn PlaybackEvents>,
     last_active: &Arc<Mutex<Vec<ActiveClip>>>,
 ) -> Result<BuiltStream, String>
 where
@@ -1691,7 +2036,8 @@ where
     use cpal::traits::{DeviceTrait, StreamTrait};
 
     let channels = config.channels as usize;
-    let step = 1.0 / f64::from(config.sample_rate);
+    let sample_rate = config.sample_rate;
+    let step = 1.0 / f64::from(sample_rate);
 
     // Seed from the world as it is, not from zero: a stream rebuilt mid-
     // playback resumes the same clips at the shared clock's position.
@@ -1701,6 +2047,8 @@ where
     // Where the last Play or seek put the playhead: the clock holds there
     // until the sound from it reaches the speakers.
     let mut floor = position;
+    let mut mix_left: Vec<f32> = Vec::with_capacity(2048);
+    let mut mix_right: Vec<f32> = Vec::with_capacity(2048);
 
     let failed = Arc::new(AtomicBool::new(false));
     let rx = Arc::clone(rx);
@@ -1750,54 +2098,38 @@ where
 
                 let silent = shared.muted.load(Ordering::Relaxed);
                 let begun = position;
+                let frame_count = data.len() / channels;
                 let (mut loudest_left, mut loudest_right) = (0.0f32, 0.0f32);
-                for frame in data.chunks_mut(channels) {
-                    let mut left = 0.0f32;
-                    let mut right = 0.0f32;
 
-                    for clip in &clips {
-                        let local = position - clip.start;
-                        if local < 0.0 || local >= clip.duration {
-                            continue;
+                if silent {
+                    data.fill(T::from_sample(0.0));
+                } else {
+                    mix_block(
+                        &clips,
+                        position,
+                        sample_rate,
+                        frame_count,
+                        &mut mix_left,
+                        &mut mix_right,
+                    );
+                    for (frame, (&left, &right)) in data
+                        .chunks_mut(channels)
+                        .zip(mix_left.iter().zip(mix_right.iter()))
+                    {
+                        loudest_left = loudest_left.max(left.abs());
+                        loudest_right = loudest_right.max(right.abs());
+                        // Hard limit. A mix of boosted clips can exceed full
+                        // scale; wrapping would be far worse than flattening.
+                        frame[0] = T::from_sample(left.clamp(-1.0, 1.0));
+                        if channels > 1 {
+                            frame[1] = T::from_sample(right.clamp(-1.0, 1.0));
                         }
-                        let gain = gain_at(clip, local);
-                        if gain <= 0.0 {
-                            continue;
+                        for extra in frame.iter_mut().skip(2) {
+                            *extra = T::from_sample(0.0);
                         }
-
-                        // Linear interpolation across the 48k source grid -
-                        // exact when the device runs at 48k, inaudibly close
-                        // when it does not.
-                        let read = local * f64::from(PCM_RATE);
-                        let index = read.floor() as i64 + clip.lead;
-                        let fraction = (read - read.floor()) as f32;
-                        let pcm = &clip.pcm;
-                        left += gain
-                            * (pcm.sample(index, 0) * (1.0 - fraction)
-                                + pcm.sample(index + 1, 0) * fraction);
-                        right += gain
-                            * (pcm.sample(index, 1) * (1.0 - fraction)
-                                + pcm.sample(index + 1, 1) * fraction);
                     }
-
-                    if silent {
-                        left = 0.0;
-                        right = 0.0;
-                    }
-                    loudest_left = loudest_left.max(left.abs());
-                    loudest_right = loudest_right.max(right.abs());
-                    // Hard limit. A mix of boosted clips can exceed full
-                    // scale; wrapping would be far worse than flattening.
-                    frame[0] = T::from_sample(left.clamp(-1.0, 1.0));
-                    if channels > 1 {
-                        frame[1] = T::from_sample(right.clamp(-1.0, 1.0));
-                    }
-                    for extra in frame.iter_mut().skip(2) {
-                        *extra = T::from_sample(0.0);
-                    }
-
-                    position += step;
                 }
+                position += frame_count as f64 * step;
 
                 // One writer, so a load and a store keep the larger without
                 // a compare loop; the meters' swap may land between them and
@@ -1822,14 +2154,18 @@ where
                 shared.stamp_heard(begun - ahead.as_secs_f64(), floor);
             },
             {
-                let events = Arc::clone(events);
                 let failed = Arc::clone(&failed);
                 let shared = Arc::clone(&unheard);
                 move |error| {
-                    // The supervisor rebuilds on this flag; the report says
-                    // why the sound hiccuped.
-                    report(events.as_ref(), format!("audio stream error: {error}"));
-                    failed.store(true, Ordering::Relaxed);
+                    if is_non_fatal_stream_error(error.kind()) {
+                        log::debug!("audio stream notice ({:?}): {error}", error.kind());
+                        return;
+                    }
+                    // Deduplicate fatal callbacks until the supervisor rebuilds;
+                    // log only (no repeated error popup on transient device glitches).
+                    if !failed.swap(true, Ordering::Relaxed) {
+                        log::warn!("audio stream error: {error}");
+                    }
                     // At once, not at the supervisor's next look: the
                     // clock goes on by the wall from the device's last
                     // word, where it used to stand still for up to a
@@ -2278,6 +2614,7 @@ mod tests {
             cache: std::sync::Mutex::new(cache),
             tick: std::sync::atomic::AtomicU64::new(0),
             decoding: std::sync::Mutex::new(std::collections::HashSet::new()),
+            failed_keys: std::sync::Mutex::new(std::collections::HashSet::new()),
             specs: std::sync::Mutex::new(Vec::new()),
             project: std::sync::Mutex::new(None),
             sweeping: std::sync::atomic::AtomicBool::new(true),
@@ -2555,5 +2892,78 @@ mod tests {
         assert!(sweep_plan(&directory.join("missing"), &live, 8).is_none());
 
         let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn non_fatal_stream_errors_do_not_trigger_rebuild() {
+        assert!(super::is_non_fatal_stream_error(cpal::ErrorKind::Xrun));
+        assert!(super::is_non_fatal_stream_error(
+            cpal::ErrorKind::DeviceChanged
+        ));
+        assert!(super::is_non_fatal_stream_error(
+            cpal::ErrorKind::RealtimeDenied
+        ));
+        assert!(!super::is_non_fatal_stream_error(
+            cpal::ErrorKind::DeviceNotAvailable
+        ));
+        assert!(!super::is_non_fatal_stream_error(
+            cpal::ErrorKind::StreamInvalidated
+        ));
+    }
+
+    #[test]
+    fn mix_block_mixes_multitrack_and_respects_covered_spans() {
+        use std::sync::Arc;
+
+        let dir =
+            std::env::temp_dir().join(format!("concat-mix-block-test-{}", std::process::id(),));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("scratch dir");
+
+        // 128 frames of constant +0.25 left / -0.5 right stereo PCM.
+        let mut payload = Vec::with_capacity(128 * 4);
+        let l_sample = (0.25f32 * 32768.0) as i16;
+        let r_sample = (-0.5f32 * 32768.0) as i16;
+        for _ in 0..128 {
+            payload.extend_from_slice(&l_sample.to_le_bytes());
+            payload.extend_from_slice(&r_sample.to_le_bytes());
+        }
+        let wav_path = dir.join("tone.wav");
+        std::fs::write(&wav_path, wav(payload.len() as u32, &payload)).expect("writes wav");
+        let pcm = Arc::new(super::Pcm::open(&wav_path).expect("opens pcm"));
+
+        let active = super::ActiveClip {
+            start: 0.0,
+            duration: 128.0 / f64::from(super::PCM_RATE),
+            volume: 1.0,
+            volume_curve: concat_core::animate::Track::default(),
+            fade_in: 0.0,
+            fade_out: 0.0,
+            pcm: Arc::clone(&pcm),
+            lead: 0,
+            covered: Arc::from(Vec::new()),
+        };
+        let mut second = active.clone();
+        second.volume = 0.5;
+        let mut covered = active.clone();
+        covered.covered = Arc::from(vec![(0.0, 1.0)]);
+
+        let mut left = Vec::new();
+        let mut right = Vec::new();
+        super::mix_block(
+            &[active, second, covered],
+            0.0,
+            super::PCM_RATE,
+            64,
+            &mut left,
+            &mut right,
+        );
+        assert_eq!(left.len(), 64);
+        // Active (1.0) + second (0.5) = 1.5x; covered clip is silent.
+        for (&l, &r) in left.iter().zip(right.iter()) {
+            assert!((l - 0.375).abs() < 1e-3, "left={l}");
+            assert!((r + 0.75).abs() < 1e-3, "right={r}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

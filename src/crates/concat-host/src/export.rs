@@ -21,11 +21,11 @@ use crate::session::Session;
 
 /// What the window decides about an export: where it goes, how good it is,
 /// and any rasterised titles rejoining as image clips.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct ExportSpec {
     /// The file to write.
     pub output: String,
-    /// Constant rate factor; lower is better quality and a bigger file.
+    /// Constant rate factor / QP; lower is better quality and a bigger file.
     pub crf: u8,
     /// The x264 speed/size preset name, e.g. "medium".
     pub preset: String,
@@ -33,11 +33,10 @@ pub struct ExportSpec {
     pub codec: VideoCodec,
     /// Ten bits a channel rather than eight.
     pub ten_bit: bool,
-    /// VBR (the CRF carries the quality) or CBR (the bitrate is the
-    /// target). VBR by default, so the sheet's Advanced section being off
-    /// means the file is what it always was.
+    /// VBR (the CRF carries the quality), CQP (constant QP), Average
+    /// (target average bitrate), or CBR (constant bitrate).
     pub rate_mode: concat_media::RateMode,
-    /// Target bitrate in kbps, used when `rate_mode` is CBR.
+    /// Target bitrate in kbps, used when `rate_mode` is Average or CBR.
     pub bitrate_kbps: u32,
     /// The levels the file is written in and tagged with. Video range,
     /// 16-235, unless the sheet's Advanced section says full.
@@ -46,6 +45,25 @@ pub struct ExportSpec {
     /// An HDR timeline written as HDR, its own HLG or PQ, rather than
     /// tone-mapped to SDR. Nothing for an SDR timeline.
     pub hdr: bool,
+    /// Whether hardware video encoders may be used.
+    pub hardware: bool,
+}
+
+impl Default for ExportSpec {
+    fn default() -> Self {
+        Self {
+            output: String::new(),
+            crf: 0,
+            preset: String::new(),
+            codec: VideoCodec::default(),
+            ten_bit: false,
+            rate_mode: RateMode::default(),
+            bitrate_kbps: 0,
+            color_range: ColorRange::default(),
+            hdr: false,
+            hardware: true,
+        }
+    }
 }
 
 /// One progress report: which frame of how many, in which stage.
@@ -112,6 +130,7 @@ pub fn request_for(
         color_range: spec.color_range,
         color_space: concat_export::ColorSpace::of(&frame.color),
         hdr: spec.hdr,
+        hardware: spec.hardware,
         effect_time_offset: 0.0,
         canvas: [canvas.r, canvas.g, canvas.b, canvas.a],
         clips,

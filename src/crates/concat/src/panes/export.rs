@@ -49,10 +49,16 @@ pub enum ExportMsg {
     Close,
     NameEdited(String),
     RateChanged(i32),
+    /// Rate control switch: CQP (true) vs target average bitrate (false).
+    RateModeChanged(bool),
+    /// Constant quantisation parameter (0-51, lower is better quality).
+    QpChanged(f32),
     CodecChanged(i32),
     TenBitChanged(bool),
     /// For an HDR timeline: written HDR (true), or tone-mapped to SDR.
     HdrChanged(bool),
+    /// Whether hardware video encoders may be used.
+    HardwareChanged(bool),
     /// The target bitrate field, in Mbps: the bitrate becomes a custom one.
     BitrateChanged(f32),
     /// Back to the form after a finished or failed render.
@@ -95,6 +101,12 @@ pub struct ExportPane {
     pub sdr: bool,
     /// The typed bitrate in kbps, the one written when `custom`.
     pub bitrate: u32,
+    /// Constant quantisation parameter mode (default) vs target average bitrate.
+    pub cqp: bool,
+    /// Constant quantisation parameter (0-51, default 20).
+    pub qp: u8,
+    /// Whether hardware video encoders may be used (default true).
+    pub hardware: bool,
     pub phase: ExportPhase,
     pub progress: f32,
     pub stage: String,
@@ -125,6 +137,9 @@ impl Default for ExportPane {
             ten_bit: false,
             sdr: false,
             bitrate: 8000,
+            cqp: true,
+            qp: 20,
+            hardware: true,
             phase: ExportPhase::Idle,
             progress: 0.0,
             stage: String::new(),
@@ -162,6 +177,12 @@ impl ExportPane {
             ExportMsg::RateChanged(index) => {
                 self.rate = (index.max(0) as usize).min(Self::rates(studio).len() - 1);
             }
+            ExportMsg::RateModeChanged(cqp) => self.cqp = cqp,
+            ExportMsg::QpChanged(qp) => {
+                if qp.is_finite() {
+                    self.qp = (qp.round() as i32).clamp(0, 51) as u8;
+                }
+            }
             // A codec this device cannot encode is not taken: the picker
             // says so under it, and the choice before stands.
             ExportMsg::CodecChanged(index) => {
@@ -172,6 +193,7 @@ impl ExportPane {
             }
             ExportMsg::TenBitChanged(on) => self.ten_bit = on,
             ExportMsg::HdrChanged(on) => self.sdr = !on,
+            ExportMsg::HardwareChanged(on) => self.hardware = on,
             ExportMsg::BitrateChanged(mbps) => {
                 if mbps.is_finite() {
                     self.bitrate = ((mbps * 1000.0).round() as u32).clamp(500, 400_000);
@@ -442,14 +464,15 @@ impl ExportPane {
         !chosen.keeps_alpha()
             && is_hdr(&showing_frame(studio).color)
             && !self.sdr
-            && deep.ten_bit_available()
+            && deep.ten_bit_available_for(self.hardware)
             && writable(deep)
     }
 
     /// Whether the file is written at ten bits: HDR always, SDR when the
     /// switch asks and the codec can be written that deep here.
     pub fn deep(&self, studio: &Studio) -> bool {
-        self.hdr(studio) || (self.ten_bit && self.codec(studio).ten_bit_available())
+        self.hdr(studio)
+            || (self.ten_bit && self.codec(studio).ten_bit_available_for(self.hardware))
     }
 
     /// Starts the render on a worker, once the name is a file's and no
@@ -503,17 +526,24 @@ impl ExportPane {
         };
         let spec = ExportSpec {
             output: output.clone(),
-            // Unused at an average bitrate; the quality the encoder falls
-            // back on were it ever not given one.
-            crf: EXPORT_CRF,
+            crf: if self.cqp { self.qp } else { EXPORT_CRF },
             preset: "veryfast".into(),
             codec: self.codec(studio),
             ten_bit: self.deep(studio),
-            rate_mode: concat_media::RateMode::Average,
-            bitrate_kbps: self.target_kbps(studio),
+            rate_mode: if self.cqp {
+                concat_media::RateMode::Cqp
+            } else {
+                concat_media::RateMode::Average
+            },
+            bitrate_kbps: if self.cqp {
+                0
+            } else {
+                self.target_kbps(studio)
+            },
             // Video range, what every player and every platform expects.
             color_range: ColorRange::Limited,
             hdr: self.hdr(studio),
+            hardware: self.hardware,
         };
         // What the export's thread needs, taken here and nothing more: a
         // copy of the edit, its folder, the frame and the rate, and the
@@ -706,12 +736,15 @@ impl ExportPane {
             see_through: frame.canvas.a < 255,
             keeps_alpha: self.codec(studio).keeps_alpha(),
             rate_controlled: self.codec(studio).rate_controlled(),
+            cqp: self.cqp,
+            qp: f32::from(self.qp),
+            hardware: self.hardware,
             ten_bit: self.ten_bit,
             hdr_timeline: is_hdr(&frame.color),
             hdr: self.hdr(studio),
             deep_available: concat_media::VideoCodec::ALL
                 .iter()
-                .any(|codec| codec.ten_bit_available()),
+                .any(|codec| codec.ten_bit_available_for(self.hardware)),
             hdr_label: match frame.color {
                 ColorSpace::Pq => "HDR (PQ)",
                 _ => "HDR (HLG)",
@@ -737,7 +770,7 @@ impl ExportPane {
                     );
                 }
                 if codec
-                    .hardware_encoded_known(true, self.deep(studio))
+                    .hardware_encoded_known(self.hardware, self.deep(studio))
                     .unwrap_or(false)
                 {
                     words.push(format!("· {}", t("export.hardware")));
@@ -764,7 +797,10 @@ impl ExportPane {
             // The average the file came to, sound and all, over its
             // length: what was written, to set beside what was asked.
             done_mbps: if self.written_bytes > 0 {
-                format!("{:.1}", self.written_bytes as f32 * 8.0 / studio.duration().max(0.001) / 1_000_000.0)
+                format!(
+                    "{:.1}",
+                    self.written_bytes as f32 * 8.0 / studio.duration().max(0.001) / 1_000_000.0
+                )
             } else {
                 String::new()
             }
@@ -779,7 +815,12 @@ impl ExportPane {
 /// upload rung for the frame, or the footage's own richness
 /// (`footage_bpp`, see [`footage_bpp`]) where that is more, up to twice
 /// the rung. Rounded to half a megabit.
-fn recommended_kbps((width, height): (u32, u32), fps: f32, factor: f32, footage_bpp: Option<f32>) -> u32 {
+fn recommended_kbps(
+    (width, height): (u32, u32),
+    fps: f32,
+    factor: f32,
+    footage_bpp: Option<f32>,
+) -> u32 {
     let rung = match width.min(height) {
         0..=480 => 2_500.0,
         481..=720 => 5_000.0,

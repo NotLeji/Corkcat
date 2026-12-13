@@ -226,6 +226,48 @@ impl Studio {
             .set_preview_frame(self.monitor.image.clone());
     }
 
+    /// The playhead and monitor state alone: what an ordinary playback tick
+    /// changes, without rebuilding track/clip models, waveforms, or inspector
+    /// chains 30–60 times a second.
+    pub fn publish_playhead(&self, app: &App, models: &Models) {
+        let editor = app.global::<Editor>();
+        let doc = self.doc();
+        let playhead = doc_view::tick(f64::from(self.playhead));
+        let showing = doc_view::items(doc)
+            .into_iter()
+            .filter(|(_, clip)| {
+                self.kind(clip).is_visual()
+                    && clip.start <= playhead
+                    && playhead < doc_view::end(clip)
+            })
+            .map(|(_, clip)| clip)
+            .last();
+        let source = self
+            .source
+            .as_ref()
+            .filter(|source| source.kind != model::MediaKind::Audio);
+        editor.set_has_picture(source.is_some() || showing.is_some());
+        editor.set_preview_clip_name(
+            source
+                .map(|source| source.name.as_str())
+                .or(showing.map(|clip| clip.name.as_str()))
+                .unwrap_or_default()
+                .into(),
+        );
+        editor.set_playing(self.playing);
+        editor.set_playhead(self.playhead);
+        self.publish_frame(app);
+        sync(&models.stage, self.stage_items());
+        app.global::<KeyEditor>().set_at(
+            self.sole_selection()
+                .and_then(|id| self.clip(&id))
+                .map_or(0.0, |clip| {
+                    let at = doc_view::content_at(clip, playhead);
+                    doc_view::share_of(clip, at) as f32
+                }),
+        );
+    }
+
     /// The timeline and the readouts that follow it: what runs on every
     /// event of a scrub, a drag, a trim or a knob.
     pub fn publish_lanes(&self, app: &App, models: &Models) {
@@ -349,42 +391,13 @@ impl Studio {
                 .collect(),
         );
 
-        // What is under the playhead. The topmost picture wins, the way the
-        // compositor stacks them: the lanes come bottom first, so the last
-        // one found.
-        let playhead = doc_view::tick(f64::from(self.playhead));
-        let showing = doc_view::items(doc)
-            .into_iter()
-            .filter(|(_, clip)| {
-                self.kind(clip).is_visual()
-                    && clip.start <= playhead
-                    && playhead < doc_view::end(clip)
-            })
-            .map(|(_, clip)| clip)
-            .last();
-        // A picture from the bin on the monitor is shown whatever is under
-        // the timeline's playhead: in a new project there is nothing, and
-        // its frame was decoded and then hidden (#464).
-        let source = self
-            .source
-            .as_ref()
-            .filter(|source| source.kind != model::MediaKind::Audio);
-        editor.set_has_picture(source.is_some() || showing.is_some());
+        // Playhead, picture under playhead, stage items, and KeyEditor cursor.
+        self.publish_playhead(app, models);
         editor.set_see_through(
             doc_view::sequence(doc).is_some_and(|sequence| sequence.frame.canvas.a < 255),
         );
-        editor.set_preview_clip_name(
-            source
-                .map(|source| source.name.as_str())
-                .or(showing.map(|clip| clip.name.as_str()))
-                .unwrap_or_default()
-                .into(),
-        );
         editor.set_preview_duration(self.duration());
         editor.set_playhead_free(!self.prefs.playhead_stops_at_end);
-        editor.set_playing(self.playing);
-        self.publish_frame(app);
-        sync(&models.stage, self.stage_items());
         sync(&models.guides, self.stage_guides.clone());
         let (path, width, erase) = self.stroke_overlay();
         editor.set_stroke_path(path.into());
@@ -437,15 +450,6 @@ impl Studio {
             self.key_editor_rows(),
             same_key_row,
         );
-        // How far into the selected clip the playhead is, 0 to 1 of it.
-        app.global::<KeyEditor>().set_at(
-            self.sole_selection()
-                .and_then(|id| self.clip(&id))
-                .map_or(0.0, |clip| {
-                    let at = doc_view::content_at(clip, doc_view::tick(f64::from(self.playhead)));
-                    doc_view::share_of(clip, at) as f32
-                }),
-        );
         self.publish_speed_ramp(app, models);
         let rows = self.key_rows();
         keys.set_available(!rows.is_empty());
@@ -487,7 +491,6 @@ impl Studio {
             .position(|id| Some(*id) == doc_view::showing(doc))
             .unwrap_or(0);
         editor.set_timeline_current_tab(active as i32);
-        editor.set_playhead(self.playhead);
         sync(&models.key_marks, self.key_marks());
         editor.set_scroll_left(self.lanes.scroll_left);
         editor.set_seconds_per_pixel(self.lanes.seconds_per_pixel);

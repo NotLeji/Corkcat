@@ -54,6 +54,9 @@ pub struct Order {
     pub color_range: String,
     /// See [`ExportSpec`].
     pub hdr: bool,
+    /// See [`ExportSpec`].
+    #[serde(default = "default_hardware")]
+    pub hardware: bool,
     /// The export's frame.
     pub width: u32,
     /// The export's frame.
@@ -101,6 +104,11 @@ impl Step {
     }
 }
 
+/// Default for [`Order::hardware`] when omitted in serialized orders.
+fn default_hardware() -> bool {
+    true
+}
+
 /// Every stage the window says in its own words.
 const STAGES: [&str; 4] = [
     "rendering",
@@ -134,6 +142,7 @@ impl Order {
             bitrate_kbps: spec.bitrate_kbps,
             color_range: spec.color_range.name().to_owned(),
             hdr: spec.hdr,
+            hardware: spec.hardware,
             width,
             height,
             rate_num,
@@ -171,6 +180,7 @@ impl Order {
             color_range: ColorRange::parse(&self.color_range)
                 .ok_or_else(|| format!("unknown colour range {:?}", self.color_range))?,
             hdr: self.hdr,
+            hardware: self.hardware,
         })
     }
 }
@@ -411,6 +421,7 @@ mod tests {
             bitrate_kbps: 0,
             color_range: ColorRange::parse("limited").expect("a range"),
             hdr: false,
+            hardware: true,
         };
         let order = Order::new(
             &concat_doc::Document::new(),
@@ -451,10 +462,11 @@ mod tests {
             preset: "veryfast".into(),
             codec: VideoCodec::Hevc,
             ten_bit: true,
-            rate_mode: RateMode::Average,
-            bitrate_kbps: 12_000,
+            rate_mode: RateMode::Cqp,
+            bitrate_kbps: 0,
             color_range: ColorRange::Full,
             hdr: true,
+            hardware: false,
         };
         let order = Order::new(
             &concat_doc::Document::new(),
@@ -470,11 +482,11 @@ mod tests {
         let back: Order = serde_json::from_str(&line).expect("an order reads");
         let again = back.spec().expect("the spec reads");
         assert_eq!(again.codec, VideoCodec::Hevc);
-        assert_eq!(again.rate_mode, RateMode::Average);
+        assert_eq!(again.rate_mode, RateMode::Cqp);
         assert_eq!(again.color_range, ColorRange::Full);
         assert_eq!(
-            (again.crf, again.bitrate_kbps, again.hdr),
-            (18, 12_000, true)
+            (again.crf, again.bitrate_kbps, again.hdr, again.hardware),
+            (18, 0, true, false)
         );
         assert_eq!(
             (back.width, back.height, back.rate_num, back.rate_den),
