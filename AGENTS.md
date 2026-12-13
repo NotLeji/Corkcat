@@ -13,15 +13,15 @@ Concat is a free, open-source, cross-platform video editor for macOS, Windows, L
   Never introduce reverse dependencies (e.g., `concat-core` must remain `std`-only and never depend on `concat-media`).
 - **Core Engine & Document Model**:
   - `concat-core`: Zero-dependency vocabulary (`Rational`/`FrameRate`/`TimeRange`, generational `arena`, RGBA8 `Frame`/`Signal`, `Timeline`/`Track`/`Clip`, `SpeedCurve`, `Halt`).
-  - `concat-doc`: Immutable `Document<Model>` snapshots, transactional `Draft` (`commands::apply`/`run`), `History` undo/redo, integer `Tick` (`705_600_000` ticks/sec), typed non-reusable `TypedId`s, and atomic save.
-  - `concat-media`: Only crate linking FFmpeg 7+ (`ffmpeg-the-third`, without `libavdevice`); handles `Decoder`/`Encoder`, `ReaderPool`/`FrameCache`/`Prefetcher`, `resvg`, and Android NDK `MediaCodec` AAC.
-  - `concat-render` & `concat-effects`: Pure `plan::plan_frame` -> `FramePlan` executed by `WgpuCompositor` (`wgpu` 30) or `CpuCompositor` fallback; built-in effects under `concat-effects/packages/` (`effect.toml`, WGSL shaders validated via `naga`, FFmpeg audio templates).
+  - `concat-doc`: Immutable `Document<Model>` snapshots, transactional `Draft` (`commands::apply`/`run`), `History` undo/redo, integer `Tick` (`705_600_000` ticks/sec), typed non-reusable `TypedId`s, multi-track video audio placement (`commands/clips.rs` `spawn_extra_audio_tracks`: Track 1 stays on the video clip, Tracks 2..N spawn as unlinked `Take::Sound` clips on free lanes), and atomic save.
+  - `concat-media`: Only crate linking FFmpeg 7+ (`ffmpeg-the-third`, without `libavdevice`); handles `Decoder`/`Encoder` (`RateMode::{Vbr, Cbr, Average, Cqp}`, `hardware: bool` toggle with `VideoCodec::ten_bit_available_for`), `ReaderPool`/`FrameCache`/`Prefetcher`, `resvg`, and Android NDK `MediaCodec` AAC.
+  - `concat-render` & `concat-effects`: Pure `plan::plan_frame` -> `FramePlan` executed by `WgpuCompositor` (`wgpu` 30) or `CpuCompositor` fallback; built-in effects under `concat-effects/packages/` (`effect.toml`, WGSL shaders validated via `naga`, FFmpeg audio templates) plus downloadable Hub packs (`concat-host/src/packs.rs`).
   - `concat-text` & `concat-stretch`: Pure-Rust text/shape rasterization (`fontdb`, `rustybuzz`, `tiny-skia`) and pitch-preserving audio time-stretching (vendored Bungee + PFFFT).
-  - `concat-vision`, `concat-infer`, `concat-speech`: Local AI models via ONNX Runtime (`ort`) and `whisper-rs` (transcription, Kokoro/Chatterbox TTS, DeepFilterNet 3 voice isolation, cutout/stabilize/enhance).
+  - `concat-vision`, `concat-infer`, `concat-speech`: Local AI models via ONNX Runtime (`ort`) and `whisper-rs` (transcription, Kokoro/Chatterbox/Pocket TTS, DeepFilterNet 3 voice isolation, cutout/stabilize/enhance).
 - **Host, Workers, & UI Data Flow**:
-  - **Edits**: UI (`concat/src/studio.rs`) or `concat-api` dispatches `concat_doc::commands::Command` -> `Session` (`concat-host`) -> `Draft` validation -> immutable `Document<Model>` in `History`.
-  - **Preview**: `Host::start` (`concat/src/host.rs`) shares one `wgpu::Device` (`concat/src/gpu.rs`) between Slint Skia (`unstable-wgpu-30`) and `Monitor` (`concat-host/src/preview.rs`) for zero-readback GPU preview.
-  - **Export**: Desktop exports spawn `concat --worker export` (`concat-host/src/export_apart.rs`, `concat-worker`) over stdin/stdout JSON lines with heartbeat/freeze detection and automatic CPU-fallback retry on GPU driver failure.
+  - **Edits**: UI (`concat/src/studio.rs`, `studio/{crop.rs,paste_settings.rs,review.rs}`) or `concat-api` dispatches `concat_doc::commands::Command` -> `Session` (`concat-host`) -> `Draft` validation -> immutable `Document<Model>` in `History`.
+  - **Preview & Audio Playback**: `Host::start` (`concat/src/host.rs`) shares one `wgpu::Device` (`concat/src/gpu.rs`) between Slint Skia (`unstable-wgpu-30`) and `Monitor` (`concat-host/src/preview.rs`) for zero-readback GPU preview. Ordinary playback ticks use lightweight `Studio::publish_playhead` (`studio/publish.rs`) rather than full `publish_lanes`. Real-time multitrack audio (`concat-host/src/playback.rs`) uses block-based `mix_block` with a 48 kHz slice fast path (`Pcm::mix_aligned_gain`), control-rate gain ramping, non-fatal `cpal::ErrorKind::{Xrun, DeviceChanged, RealtimeDenied}` handling, and `failed_keys` decode memoization.
+  - **Export**: Desktop exports spawn `concat --worker export` (`concat-host/src/export_apart.rs`, `concat-worker`) over stdin/stdout JSON lines with heartbeat/freeze detection and automatic CPU-fallback retry on GPU driver stall. Export UI (`panes/export.rs`, `ui/dialogs/export.slint`) defaults to `RateMode::Cqp` (QP 20) with a Bitrate toggle and Hardware Acceleration switch (`hardware: bool`).
   - **API & MCP**: `concat-api` is the single JSON-RPC 2.0 dispatcher (`schemars` schemas behind `schema` feature); `concat-server` serves it over TCP/Unix sockets with token auth; `concat-mcp` adapts `contract_schema()` for stdio MCP (`concat --mcp [auto|window|headless]`).
 
 ## Key Directories
@@ -30,7 +30,7 @@ Concat is a free, open-source, cross-platform video editor for macOS, Windows, L
 - `src/corpus/cases/`: Deterministic end-to-end JSON test projects for `concat-corpus`.
 - `android-native/`: Kotlin + Jetpack Compose Android app (`app/`), Rust/NDK build script (`build-rust.sh`), and UniFFI host CLI (`uniffi-bindgen/`).
 - `scripts/` & `scripts/ci/`: Locale/model validators (`locales.py`, `models.py`), local GPU check (`gpu-check.sh`), dependency fetchers (`fetch.sh`, `deps.lock`), ISA/page-size checks, and platform smoke scripts.
-- `.github/workflows/`: CI (`ci.yml`), desktop release builds (`build-app.yml`), Android builds/emulator smoke (`mobile.yml`), Nix (`nix.yml`), model mirroring (`models.yml`), CLA/DCO (`terms.yml`), and release publishing (`release.yml`).
+- `.github/workflows/`: CI (`ci.yml`), Linux dev AppImage (`appimage-dev.yml`), desktop release builds (`build-app.yml`), Android builds/emulator smoke (`mobile.yml`), Nix (`nix.yml`), model mirroring (`models.yml`), CLA/DCO (`terms.yml`), and release publishing (`release.yml`).
 - `models/manifest.toml`: Authoritative downloadable AI model manifest.
 - `docs/` & `assets/`: Documentation (`docs/MCP.md`, `docs/LOGGING.md`, `docs/KEYBOARD_SHORTCUTS.md`, translated READMEs) and packaging/brand assets.
 
@@ -97,7 +97,7 @@ python3 scripts/models.py --check     # Validate models/manifest.toml vs Rust mo
 - **Platform Smoke & Packaging QA**: Enforced in GitHub Actions via `scripts/ci/smoke-{linux.sh,macos.sh,windows.ps1,android.sh}`, `isa-scan.sh`, `check-min-os.sh`, and `check-16k-pages.py`.
 
 ## Contribution, Build & Privacy Rules
-1. **Always Build on GitHub Actions**: Because the local device has limited compute/memory, always rely on GitHub Actions workflows for full builds, packaging, Android builds, and heavy test/corpus runs. Only run lightweight checks (`cargo fmt --check`, `cargo check -p <crate>`, `locales.py --check`, `models.py --check`) locally.
+1. **Always Build on GitHub Actions**: Because the local device has limited compute/memory, never run `cargo` or `rustc` locally — run all Rust builds, fmt, clippy, tests, corpus, packaging, and Android builds on GitHub Actions only. Only non-Rust checks (`python3 scripts/locales.py --check`, `python3 scripts/models.py --check`) run locally.
 2. **Session Branch & PR Workflow**: Every work session that modifies repository files must create a new dedicated branch from `main`. Never push directly to protected `main`; merge changes via Pull Request once GitHub Actions CI passes, and delete unused merged feature branches afterward (local and remote), never deleting `main`.
 3. **Commit Cadence & Sign-off**: Create clean, focused commits after completing a task, signed off (`git commit -s -m "..."`, required by `CONTRIBUTING.md` and `.github/workflows/terms.yml`).
 4. **Clarification**: Ask clarifying questions before modifying code when requirements or scope are ambiguous.
