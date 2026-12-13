@@ -1915,7 +1915,7 @@ fn mix_block(
                 let read0 = local_a * f64::from(PCM_RATE);
                 let base = read0.floor() as i64 + clip.lead;
                 let fraction = (read0 - read0.floor()) as f32;
-                let aligned = fraction < 1e-4 || fraction > 1.0 - 1e-4;
+                let aligned = !(1e-4..=1.0 - 1e-4).contains(&fraction);
                 let aligned_base = if fraction > 1.0 - 1e-4 {
                     base + 1
                 } else {
@@ -2612,6 +2612,7 @@ mod tests {
             cache: std::sync::Mutex::new(cache),
             tick: std::sync::atomic::AtomicU64::new(0),
             decoding: std::sync::Mutex::new(std::collections::HashSet::new()),
+            failed_keys: std::sync::Mutex::new(std::collections::HashSet::new()),
             specs: std::sync::Mutex::new(Vec::new()),
             project: std::sync::Mutex::new(None),
             sweeping: std::sync::atomic::AtomicBool::new(true),
@@ -2912,10 +2913,8 @@ mod tests {
     fn mix_block_mixes_multitrack_and_respects_covered_spans() {
         use std::sync::Arc;
 
-        let dir = std::env::temp_dir().join(format!(
-            "concat-mix-block-test-{}",
-            std::process::id(),
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("concat-mix-block-test-{}", std::process::id(),));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("scratch dir");
 

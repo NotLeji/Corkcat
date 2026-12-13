@@ -2987,7 +2987,8 @@ mod tests {
             attempts("h264_mediacodec")
         );
         every.hardware = false;
-        assert_eq!(asked("hevc_nvenc", &every), [Attempt::AsAsked]);
+        assert!(asked("hevc_nvenc", &every).is_empty());
+        assert_eq!(asked("h264_videotoolbox", &every), [Attempt::Software]);
         // What each way comes to: the chip, or the CPU.
         assert!(!Attempt::AsAsked.in_software("h264_mediacodec"));
         assert!(!Attempt::Plain.in_software("h264_mediacodec"));
@@ -3415,8 +3416,12 @@ mod tests {
         };
         if let Some((mut encoder, path)) = open(true, "ten") {
             if encoder.takes_deep() {
-                encoder.write_frame(&deep_frame(Signal::Sdr)).expect("takes sixteen bits");
-                encoder.write_frame(&Frame::black(64, 64)).expect("widens eight bits");
+                encoder
+                    .write_frame(&deep_frame(Signal::Sdr))
+                    .expect("takes sixteen bits");
+                encoder
+                    .write_frame(&Frame::black(64, 64))
+                    .expect("widens eight bits");
                 assert!(
                     encoder.write_frame(&deep_frame(Signal::Hlg)).is_err(),
                     "an HDR frame is not an SDR file's"
@@ -3426,7 +3431,10 @@ mod tests {
                 let (_, _, _, _, _, format, _) = tags_of(&path);
                 assert_eq!(format, Pixel::YUV420P10LE, "a ten-bit file");
             } else {
-                eprintln!("{} writes HEVC in eight bits here; skipped", encoder.encoder_name());
+                eprintln!(
+                    "{} writes HEVC in eight bits here; skipped",
+                    encoder.encoder_name()
+                );
             }
             let _ = std::fs::remove_file(&path);
         } else {
@@ -3434,8 +3442,12 @@ mod tests {
         }
         let (mut encoder, path) = open(false, "eight").expect("an eight-bit HEVC encoder opens");
         assert!(!encoder.takes_deep());
-        encoder.write_frame(&deep_frame(Signal::Sdr)).expect("narrows sixteen bits");
-        encoder.write_frame(&Frame::black(64, 64)).expect("takes eight bits");
+        encoder
+            .write_frame(&deep_frame(Signal::Sdr))
+            .expect("narrows sixteen bits");
+        encoder
+            .write_frame(&Frame::black(64, 64))
+            .expect("takes eight bits");
         encoder.finish().expect("finishes");
         let _ = std::fs::remove_file(&path);
     }
