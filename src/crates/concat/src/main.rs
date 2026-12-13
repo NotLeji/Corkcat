@@ -91,8 +91,12 @@ fn main() -> Result<(), slint::PlatformError> {
         let level = p.debug_log.then_some(log::LevelFilter::Debug);
         let _ = concat_host::logs::open_console_with_level(None, level);
         if let Ok(dirs) = concat_host::AppDirs::locate() {
-            for error in concat_effects::Catalogue::install(&dirs.effects()) {
-                log::warn!("effects: an imported package was not loaded: {error}");
+            let refused = concat_effects::Catalogue::install(
+                &dirs.effects(),
+                &concat_host::packs::effects(&dirs),
+            );
+            for error in refused.all() {
+                log::warn!("effects: a package was not loaded: {error}");
             }
         }
         let served = concat_mcp::run(mode).map_err(|error| {

@@ -201,6 +201,13 @@ export component Seat inherits Rectangle {
             pane-removed => { root.removed(); }
             full: Editor.preview-full;
             full-toggled => { Editor.shortcut("preview-full"); }
+            cropping: Editor.stage-cropping;
+        trim-held <=> Editor.command-held;
+            croppable: Editor.stage-croppable;
+            crop-toggled => { Editor.shortcut("crop"); }
+            crop-shape <=> Editor.stage-crop-shape;
+            crop-shape-changed(index) => { Editor.crop-shape-changed(index); }
+            crop-reset => { Editor.crop-reset(); }
 
             previewing: Editor.library-audition != "";
             preview-ended => { Editor.library-audition-filter(Editor.library-audition); }
@@ -251,6 +258,7 @@ export component Seat inherits Rectangle {
                 Editor.stage-pressed(x, y, additive);
             }
             stage-double-pressed(x, y) => { Editor.stage-double-pressed(x, y); }
+            stage-hit(x, y) => { return Editor.stage-hit(x, y); }
             stage-grip-pressed(id, grip, x, y) => {
                 Editor.blur();
                 Editor.stage-grip-pressed(id, grip, x, y);
@@ -316,6 +324,7 @@ export component Seat inherits Rectangle {
             chain-toggle(audio, index) => { Editor.chain-toggle(audio, index); }
             chain-move-by(audio, index, delta) => { Editor.chain-move-by(audio, index, delta); }
             chain-remove(audio, index) => { Editor.chain-remove(audio, index); }
+            treatment-batch(id, on) => { Editor.treatment-batch(id, on); }
             chain-set-param(audio, index, key, value) => {
                 Editor.chain-set-param(audio, index, key, value);
             }

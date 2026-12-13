@@ -119,6 +119,11 @@ enum Command {
         /// Repeatable.
         #[arg(long = "set", value_parser = knob)]
         set: Vec<(String, f64)>,
+        /// A folder of package folders to draw from as well as the
+        /// built-ins, read as the library's are: to look at a package
+        /// that is still being made, before it is anywhere the app reads.
+        #[arg(long, value_name = "DIR")]
+        packages: Option<PathBuf>,
     },
 
     /// Check effect packages before sharing them: load each folder the way
@@ -129,6 +134,11 @@ enum Command {
     Check {
         /// A package folder, or a folder of package folders.
         path: PathBuf,
+        /// The packages are made for the library, not a person's own: they
+        /// may be by `concat`, the author of the packages that ship with
+        /// the app.
+        #[arg(long)]
+        library: bool,
     },
 }
 
@@ -168,8 +178,12 @@ fn main() -> Result<(), Box<dyn Error>> {
     if matches!(command, Command::Api { .. } | Command::Serve { .. })
         && let Ok(dirs) = concat_host::AppDirs::locate()
     {
-        for error in concat_effects::Catalogue::install(&dirs.effects()) {
-            log::warn!("effects: an imported package was not loaded: {error}");
+        let refused = concat_effects::Catalogue::install(
+            &dirs.effects(),
+            &concat_host::packs::effects(&dirs),
+        );
+        for error in refused.all() {
+            log::warn!("effects: a package was not loaded: {error}");
         }
     }
     let ran = match command {
@@ -196,16 +210,26 @@ fn main() -> Result<(), Box<dyn Error>> {
             progress,
             moment,
             set,
-        } => preview(
-            &input,
-            &output,
-            &effect,
-            (width, height),
-            progress,
-            moment,
-            &set,
-        ),
-        Command::Check { path } => check(&path),
+            packages,
+        } => {
+            if let Some(folder) = &packages {
+                let dirs = concat_host::AppDirs::locate()?;
+                let refused = concat_effects::Catalogue::install(&dirs.effects(), folder);
+                for error in refused.all() {
+                    log::warn!("effects: a package was not loaded: {error}");
+                }
+            }
+            preview(
+                &input,
+                &output,
+                &effect,
+                (width, height),
+                progress,
+                moment,
+                &set,
+            )
+        }
+        Command::Check { path, library } => check(&path, library),
     };
     log::logger().flush();
     ran
@@ -375,7 +399,7 @@ fn knob(text: &str) -> Result<(String, f64), String> {
 /// Every package at `path` through the loader and its fixtures, one line
 /// per package and one per fault. The built-ins are what the ids are held
 /// against: a user package cannot take a name the window already knows.
-fn check(path: &Path) -> Result<(), Box<dyn Error>> {
+fn check(path: &Path, library: bool) -> Result<(), Box<dyn Error>> {
     let folders = if path.join("effect.toml").is_file() {
         vec![path.to_path_buf()]
     } else {
@@ -393,9 +417,9 @@ fn check(path: &Path) -> Result<(), Box<dyn Error>> {
     let mut failed = 0;
     let mut gpu = None;
     for folder in &folders {
-        let mut problems = concat_effects::Package::check_folder(folder, taken);
+        let mut problems = concat_effects::Package::check_folder_as(folder, taken, library);
         if problems.is_empty() {
-            problems = check_probes(folder, &mut gpu);
+            problems = check_probes(folder, library, &mut gpu);
         }
         if problems.is_empty() {
             println!("ok    {}", folder.display());
@@ -420,9 +444,14 @@ fn check(path: &Path) -> Result<(), Box<dyn Error>> {
 /// per probe that does not hold. The compositor is made on the first
 /// package that has any, and a machine that cannot make one says so as a
 /// fault: a probe that did not run has not passed.
-fn check_probes(folder: &Path, gpu: &mut Option<WgpuCompositor>) -> Vec<String> {
+fn check_probes(folder: &Path, library: bool, gpu: &mut Option<WgpuCompositor>) -> Vec<String> {
     // A folder that does not load was reported by `check_folder`.
-    let Ok(package) = concat_effects::Package::from_folder(folder) else {
+    let read = if library {
+        concat_effects::Package::from_library(folder)
+    } else {
+        concat_effects::Package::from_folder(folder)
+    };
+    let Ok(package) = read else {
         return Vec::new();
     };
     if package.probes.is_empty() {

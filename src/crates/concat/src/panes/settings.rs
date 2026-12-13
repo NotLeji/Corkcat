@@ -96,6 +96,9 @@ pub enum SettingsMsg {
     /// The scrub copies switch: whether every video gets a small copy that
     /// a scrub reads; see `Preferences::scrub_copies`.
     ProxiesChanged(bool),
+    /// The library switch: whether new effects, filters and transitions
+    /// are fetched at start; see `Preferences::library_sync`.
+    LibraryChanged(bool),
     /// The remember-layout switch: whether a launch opens on the last
     /// session's panels and window size.
     RememberLayoutChanged(bool),
@@ -482,6 +485,13 @@ impl SettingsPane {
                 // On, the media already in the project gets its scrub copies
                 // straight away (refresh_art's stamp holds the switch);
                 // off, playback reads the files from the next frame.
+            }
+            SettingsMsg::LibraryChanged(on) => {
+                log::info!("settings: New effects from the library {}", on_off(on));
+                studio.prefs.library_sync = Some(on);
+                studio.prefs.save(&studio.host.dirs);
+                // On, what the library holds now arrives without a restart.
+                studio.sync_library();
             }
             SettingsMsg::RememberLayoutChanged(on) => {
                 log::info!("settings: Remember layout {}", on_off(on));
@@ -1144,10 +1154,22 @@ impl SettingsPane {
                 .map(|model| {
                     let (fetched, unpacking) =
                         downloading.get(&model.id).copied().unwrap_or((None, false));
+                    // Named in the reader's language; the phone's voice,
+                    // which only a phone offers, by the engine's table.
+                    let (name, note) = match model.family {
+                        concat_speech::tts::Family::Chatterbox => {
+                            (t("settings.voiceStudio"), t("settings.voiceStudioNote"))
+                        }
+                        concat_speech::tts::Family::Kokoro => (t("settings.voiceMany"), t("settings.voiceManyNote")),
+                        concat_speech::tts::Family::Pocket => (t("settings.voiceQuick"), t("settings.voiceQuickNote")),
+                        concat_speech::tts::Family::System => {
+                            (model.label.clone(), model.blurb.clone())
+                        }
+                    };
                     ModelState {
                         id: model.id.clone(),
-                        name: model.label.clone(),
-                        note: model.blurb.clone(),
+                        name,
+                        note,
                         megabytes: model.size_bytes as f32 / 1_000_000.0,
                         accuracy: if model.id.contains("int8") { 4 } else { 5 },
                         installed: model.downloaded,
@@ -1296,6 +1318,7 @@ impl SettingsPane {
             playhead_snap: studio.prefs.playhead_snaps(),
             playhead_step: studio.prefs.playhead_step().index() as i32,
             proxies: studio.prefs.scrub_copies(),
+            library: studio.prefs.syncs_library(),
             remember_layout: studio.prefs.remembers_layout(),
             gpu: !studio.prefs.draws_in_software(),
             gpu_switchable: cfg!(any(windows, target_os = "linux", target_os = "macos")),

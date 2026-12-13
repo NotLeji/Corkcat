@@ -474,6 +474,9 @@ fn start(project: Option<std::path::PathBuf>, smoke: Smoke) -> Result<(), slint:
     }
     studio.reload_packages(false);
     studio.watch_packages();
+    if !safe {
+        studio.sync_library();
+    }
     let dark = studio.prefs.dark.unwrap_or(true);
     app.global::<Theme>().set_dark(dark);
     motion_tiles::install(&app);
@@ -1730,6 +1733,9 @@ fn start(project: Option<std::path::PathBuf>, smoke: Smoke) -> Result<(), slint:
     editor.on_chain_remove(on_window!(|state, audio: bool, index: i32| {
         state.chain_remove(audio, index);
     }));
+    editor.on_treatment_batch(on_window!(|state, id: SharedString, on: bool| {
+        state.treatment_batch(&id, on);
+    }));
     editor.on_chain_set_param(on_lanes!(
         |state, audio: bool, index: i32, key: SharedString, value: f32| {
             state.chain_set_param(audio, index, key.as_str(), value);
@@ -1786,6 +1792,12 @@ fn start(project: Option<std::path::PathBuf>, smoke: Smoke) -> Result<(), slint:
     }));
     editor.on_ratio_changed(on_window!(|state, index: i32| {
         state.set_output((index.max(0) as usize).min(OUTPUTS.len() - 1));
+    }));
+    editor.on_crop_shape_changed(on_window!(|state, index: i32| {
+        state.crop_shape_chosen(index);
+    }));
+    editor.on_crop_reset(on_window!(|state| {
+        state.crop_reset();
     }));
     editor.on_quality_changed(on_window!(|state, index: i32| {
         state.handle(Msg::Monitor(MonitorMsg::QualityChanged(index)));
@@ -2115,6 +2127,11 @@ fn start(project: Option<std::path::PathBuf>, smoke: Smoke) -> Result<(), slint:
     // A field that is done being typed into - Enter, Escape - releases the
     // focus the same way, rather than clearing it: a cleared focus is a
     // window where no key reaches anything. See Focus in util.slint.
+    // Published, since a release can land the drag's last move.
+    app.global::<crate::ui::Gesture>()
+        .on_held(on_window!(|state, on: bool| {
+            state.pointer_held(on);
+        }));
     app.global::<Focus>()
         .on_release(|| Shell::with(|_, app| app.invoke_blur()));
     editor.on_shortcut(move |action: SharedString| match action.as_str() {
@@ -2136,6 +2153,17 @@ fn start(project: Option<std::path::PathBuf>, smoke: Smoke) -> Result<(), slint:
     // dispatching while a row holds the next key. True means the key
     // was used and the scope keeps it; false lets it go on up, to a
     // popup's Escape or to nothing at all.
+    editor.on_stage_hit(|x, y| {
+        let mut hit = false;
+        Shell::with(|shell, _| {
+            // Asked from inside a press the studio may be handling: no
+            // answer then is "no", and the press pans the view.
+            if let Ok(state) = shell.studio.try_borrow() {
+                hit = state.stage_hit_at(x, y);
+            }
+        });
+        hit
+    });
     editor.on_key_chord(move |text, shift, alt, control, meta, on_start| {
         let chord = keymap::chord(text.as_str(), shift, alt, control, meta);
         let mut handled = false;
@@ -2563,6 +2591,9 @@ fn start(project: Option<std::path::PathBuf>, smoke: Smoke) -> Result<(), slint:
     }));
     app.on_settings_proxies_changed(on_window!(|state, on: bool| {
         state.handle(Msg::Settings(SettingsMsg::ProxiesChanged(on)));
+    }));
+    app.on_settings_library_changed(on_window!(|state, on: bool| {
+        state.handle(Msg::Settings(SettingsMsg::LibraryChanged(on)));
     }));
     app.on_settings_remember_layout_changed(on_window!(|state, on: bool| {
         state.handle(Msg::Settings(SettingsMsg::RememberLayoutChanged(on)));

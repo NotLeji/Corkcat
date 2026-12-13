@@ -17,7 +17,7 @@ import "../../concat-text/fonts/HankenGrotesk-Bold.ttf";
 import "../../concat-text/fonts/HankenGrotesk-Italic.ttf";
 
 import { Theme } from "theme/theme.slint";
-import { Bezier, Curves, Fmt, Focus, Payload } from "util.slint";
+import { Bezier, Curves, Fmt, Focus, Gesture, Payload } from "util.slint";
 import { EffectData } from "demo/effects-panel.slint";
 import {
     MediaFilter,
@@ -118,6 +118,7 @@ export {
     Curves,
     Fmt,
     Focus,
+    Gesture,
     Payload,
     Theme,
     Bezier,
@@ -409,6 +410,7 @@ export component App inherits Window {
     callback settings-click-moves-playhead-changed(on: bool);
     callback settings-playhead-step-changed(index: int);
     callback settings-proxies-changed(on: bool);
+    callback settings-library-changed(on: bool);
     callback settings-remember-layout-changed(on: bool);
     callback settings-gpu-changed(on: bool);
     callback settings-magnetic-changed(on: bool);
@@ -636,12 +638,22 @@ export component App inherits Window {
         // same callback. False lets the key go on up, so Escape still
         // closes a popup and Tab still moves focus.
         key-pressed(event) => {
+            if (event.text == Key.Control || event.text == Key.ControlR
+                || event.text == Key.Meta || event.text == Key.MetaR) {
+                Editor.command-held = true;
+            }
             // Escape closes the sheet on top, as its × does. A sheet busy
             // with a job keeps itself - its × is gone then too - and the
             // key is spent on it, not passed to the editor underneath.
             // Android's Back is the same key on a phone: unhandled, Slint
             // finishes the activity, so Back with Export or a sheet open
             // quit the app, a running export with it.
+            // Enter finishes a crop on the monitor, as Escape does: the
+            // crop is already made, so either key only puts the frame away.
+            if (event.text == Key.Return && Editor.stage-cropping) {
+                Editor.shortcut("crop");
+                return accept;
+            }
             if (event.text == Key.Escape || event.text == Key.Back) {
                 if (root.confirm.open) { root.confirm-dismissed(); return accept; }
                 if (root.account.open) { root.account-dismissed(); return accept; }
@@ -672,6 +684,12 @@ export component App inherits Window {
                     if (!root.sheets-fill || !root.captions.running) { root.captions-closed(); }
                     return accept;
                 }
+                // A picture being cropped on the monitor: Escape lets it go,
+                // with what was trimmed kept, as a click elsewhere does.
+                if (event.text == Key.Escape && Editor.stage-cropping) {
+                    Editor.shortcut("crop");
+                    return accept;
+                }
                 // A look being shown over the picture, and nothing above it.
                 if (Editor.library-audition != "") {
                     Editor.library-audition-filter(Editor.library-audition);
@@ -698,6 +716,15 @@ export component App inherits Window {
             if (Editor.key-chord(event.text, event.modifiers.shift, event.modifiers.alt,
                     event.modifiers.control, event.modifiers.meta, root.on-start)) {
                 return accept;
+            }
+            return reject;
+        }
+        // The command key let go: the monitor's grips are the selection's
+        // again. Passed on, as the press was.
+        key-released(event) => {
+            if (event.text == Key.Control || event.text == Key.ControlR
+                || event.text == Key.Meta || event.text == Key.MetaR) {
+                Editor.command-held = false;
             }
             return reject;
         }
@@ -1004,6 +1031,7 @@ export component App inherits Window {
         click-moves-playhead-changed(on) => { root.settings-click-moves-playhead-changed(on); }
         playhead-step-changed(index) => { root.settings-playhead-step-changed(index); }
         proxies-changed(on) => { root.settings-proxies-changed(on); }
+        library-changed(on) => { root.settings-library-changed(on); }
         remember-layout-changed(on) => { root.settings-remember-layout-changed(on); }
         gpu-changed(on) => { root.settings-gpu-changed(on); }
         magnetic-changed(on) => { root.settings-magnetic-changed(on); }

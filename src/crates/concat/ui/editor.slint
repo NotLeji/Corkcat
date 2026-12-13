@@ -262,6 +262,8 @@ export global Editor {
     callback chain-move-by(audio: bool, index: int, delta: int);
     callback chain-remove(audio: bool, index: int);
     callback chain-set-param(audio: bool, index: int, key: string, value: float);
+    /// One treatment on or off for every clip of a batch of sounds (#1022).
+    callback treatment-batch(id: string, on: bool);
 
     in-out property <[EffectData]> video-effects;
     in-out property <[EffectData]> audio-effects;
@@ -309,6 +311,10 @@ export global Editor {
     /// A double-click on the stage, where `stage-pressed` is. On a title
     /// Rust changes `words-edit-token`; on anything else it does nothing.
     callback stage-double-pressed(x: float, y: float);
+    /// Whether a point off the frame, in fractions of it, is on a picture
+    /// a press there would take: one that is selected, since off the frame
+    /// only a selected picture's outline is there to be seen.
+    pure callback stage-hit(x: float, y: float) -> bool;
     /// A title was double-clicked on the stage: the inspector turns to its
     /// words and the field takes the caret, so the next key types into the
     /// title. The token changes with every such double-click.
@@ -393,6 +399,25 @@ export global Editor {
     /// strip goes, and the monitor draws without its header. Rust owns it;
     /// `shortcut("preview-full")` flips it.
     in-out property <bool> preview-full;
+    /// A picture is being cropped on the monitor, and whether the one
+    /// thing selected is a picture that can be. Rust owns both;
+    /// `shortcut("crop")` flips the first.
+    in property <bool> stage-cropping;
+    in property <bool> stage-croppable;
+    /// The shape the crop frame is held to, as the monitor lists them:
+    /// free first, then the source's own, then the set ones. Rust's to
+    /// set; in-out only so the list that shows it can be bound both ways
+    /// and still hear Rust put it back to free.
+    in-out property <int> stage-crop-shape;
+    callback crop-shape-changed(index: int);
+    /// The crop taken off: the whole source back around what is shown.
+    callback crop-reset();
+    /// The platform's command key - Ctrl, or ⌘ on a Mac - is down: a
+    /// picture's grips on the monitor trim while it is, and its frame says
+    /// so. Kept by the window's key handler, and put right by the monitor
+    /// from the pointer, since a key let go in another window is never
+    /// heard here.
+    in-out property <bool> command-held;
     /// The preview axis: the monitor shows the frame under the pointer as
     /// it crosses the lanes, the playhead staying put. A remembered
     /// preference, which Rust owns; `preview-axis-audio` is whether the

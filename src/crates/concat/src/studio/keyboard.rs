@@ -38,6 +38,8 @@ impl Studio {
             // of the playhead.
             "delete-left" => self.delete_to_playhead(PlayheadSide::Left),
             "delete-right" => self.delete_to_playhead(PlayheadSide::Right),
+            // C: the picture selected is cropped on the monitor, or let go.
+            "crop" => self.toggle_crop(),
             "select-all" => self.select_all(),
             // The phone's way out of the clip tools: nothing selected, the
             // way a press on an empty lane leaves it.
@@ -51,6 +53,12 @@ impl Studio {
             "ripple-delete" => self.ripple_delete_selected(),
             // Copy takes the whole selection; see `copy_clips`.
             "copy" => self.copy_clips(None),
+            "copy-settings" => {
+                if let Some(id) = self.sole_selection() {
+                    self.copy_settings(&id);
+                }
+            }
+            "paste-settings" => self.paste_settings(None),
             "duplicate" | "mute" => {
                 if let Some(id) = self.sole_selection() {
                     self.clip_action(&id, action);
@@ -165,6 +173,8 @@ impl Studio {
         };
         match action {
             "copy" => self.copy_clips(Some(id)),
+            "copy-settings" => self.copy_settings(id),
+            "paste-settings" => self.paste_settings(Some(id)),
             "duplicate" => self.duplicate_selected(),
             // Pasted after the clip that was right-clicked, on its lane.
             "paste" => self.paste_clips(Some(id)),
