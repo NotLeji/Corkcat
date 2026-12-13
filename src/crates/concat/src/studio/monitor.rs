@@ -218,6 +218,7 @@ impl Studio {
             std::time::Duration::from_millis(8),
             move || {
                 crate::host::Shell::with(|shell, app| {
+                    let mut full_publish = false;
                     {
                         let mut studio = shell.studio.borrow_mut();
                         let end = studio.duration();
@@ -241,15 +242,21 @@ impl Studio {
                             {
                                 studio.lanes.scroll_left =
                                     (studio.playhead - screen * 0.05).max(0.0);
+                                full_publish = true;
                             }
                         }
                         if position >= end {
                             studio.pause();
+                            full_publish = true;
                         } else {
                             studio.request_preview();
                         }
                     }
-                    shell.studio.borrow().publish_lanes(&app, &shell.models);
+                    if full_publish {
+                        shell.studio.borrow().publish_lanes(&app, &shell.models);
+                    } else {
+                        shell.studio.borrow().publish_playhead(&app, &shell.models);
+                    }
                 });
             },
         );

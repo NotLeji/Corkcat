@@ -226,6 +226,48 @@ impl Studio {
             .set_preview_frame(self.monitor.image.clone());
     }
 
+    /// The playhead and monitor state alone: what an ordinary playback tick
+    /// changes, without rebuilding track/clip models, waveforms, or inspector
+    /// chains 30–60 times a second.
+    pub fn publish_playhead(&self, app: &App, models: &Models) {
+        let editor = app.global::<Editor>();
+        let doc = self.doc();
+        let playhead = doc_view::tick(f64::from(self.playhead));
+        let showing = doc_view::items(doc)
+            .into_iter()
+            .filter(|(_, clip)| {
+                self.kind(clip).is_visual()
+                    && clip.start <= playhead
+                    && playhead < doc_view::end(clip)
+            })
+            .map(|(_, clip)| clip)
+            .last();
+        let source = self
+            .source
+            .as_ref()
+            .filter(|source| source.kind != model::MediaKind::Audio);
+        editor.set_has_picture(source.is_some() || showing.is_some());
+        editor.set_preview_clip_name(
+            source
+                .map(|source| source.name.as_str())
+                .or(showing.map(|clip| clip.name.as_str()))
+                .unwrap_or_default()
+                .into(),
+        );
+        editor.set_playing(self.playing);
+        editor.set_playhead(self.playhead);
+        self.publish_frame(app);
+        sync(&models.stage, self.stage_items());
+        app.global::<KeyEditor>().set_at(
+            self.sole_selection()
+                .and_then(|id| self.clip(&id))
+                .map_or(0.0, |clip| {
+                    let at = doc_view::content_at(clip, playhead);
+                    doc_view::share_of(clip, at) as f32
+                }),
+        );
+    }
+
     /// The timeline and the readouts that follow it: what runs on every
     /// event of a scrub, a drag, a trim or a knob.
     pub fn publish_lanes(&self, app: &App, models: &Models) {

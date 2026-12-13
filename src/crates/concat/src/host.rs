@@ -112,7 +112,7 @@ impl PlaybackEvents for Events {
         let _ = slint::invoke_from_event_loop(move || {
             Shell::with(|shell, app| {
                 shell.studio.borrow_mut().notify(&message, true);
-                shell.studio.borrow().publish(&app, &shell.models);
+                shell.studio.borrow().publish_status(&app);
             });
         });
     }
