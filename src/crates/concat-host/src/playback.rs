@@ -413,6 +413,20 @@ impl Pcm {
         )
     }
 
+    /// Linearly interpolated stereo sample at `local` seconds into a clip.
+    #[inline]
+    fn stereo_lerp(&self, local: f64, lead: i64) -> (f32, f32) {
+        let read = local * f64::from(PCM_RATE);
+        let idx = read.floor() as i64 + lead;
+        let fraction = (read - read.floor()) as f32;
+        let (l0, r0) = self.stereo(idx);
+        let (l1, r1) = self.stereo(idx + 1);
+        (
+            l0 * (1.0 - fraction) + l1 * fraction,
+            r0 * (1.0 - fraction) + r1 * fraction,
+        )
+    }
+
     /// Adds consecutive stereo frames from `start_frame` scaled by constant
     /// `gain` directly from the mapped WAV slice without per-sample bounds checks.
     fn mix_aligned_gain(
@@ -422,7 +436,7 @@ impl Pcm {
         out_left: &mut [f32],
         out_right: &mut [f32],
     ) {
-        let count = out_left.len();
+        let count = out_left.len().min(out_right.len());
         if count == 0 {
             return;
         }
@@ -1860,13 +1874,9 @@ fn mix_block(
                     .enumerate()
                 {
                     let local = start + (first + k) as f64 * step - clip.start;
-                    let read = local * f64::from(PCM_RATE);
-                    let idx = read.floor() as i64 + clip.lead;
-                    let fraction = (read - read.floor()) as f32;
-                    let (l0, r0) = pcm.stereo(idx);
-                    let (l1, r1) = pcm.stereo(idx + 1);
-                    *l_out += gain * (l0 * (1.0 - fraction) + l1 * fraction);
-                    *r_out += gain * (r0 * (1.0 - fraction) + r1 * fraction);
+                    let (l, r) = pcm.stereo_lerp(local, clip.lead);
+                    *l_out += gain * l;
+                    *r_out += gain * r;
                 }
             }
             continue;
@@ -1883,13 +1893,9 @@ fn mix_block(
                 if gain <= 0.0 {
                     continue;
                 }
-                let read = local * f64::from(PCM_RATE);
-                let idx = read.floor() as i64 + clip.lead;
-                let fraction = (read - read.floor()) as f32;
-                let (l0, r0) = pcm.stereo(idx);
-                let (l1, r1) = pcm.stereo(idx + 1);
-                *l_out += gain * (l0 * (1.0 - fraction) + l1 * fraction);
-                *r_out += gain * (r0 * (1.0 - fraction) + r1 * fraction);
+                let (l, r) = pcm.stereo_lerp(local, clip.lead);
+                *l_out += gain * l;
+                *r_out += gain * r;
             }
             continue;
         }
@@ -1947,13 +1953,9 @@ fn mix_block(
                 {
                     let gain = g0 + dg * k as f32;
                     let local = start + (chunk_start + k) as f64 * step - clip.start;
-                    let read = local * f64::from(PCM_RATE);
-                    let idx = read.floor() as i64 + clip.lead;
-                    let fraction = (read - read.floor()) as f32;
-                    let (l0, r0) = pcm.stereo(idx);
-                    let (l1, r1) = pcm.stereo(idx + 1);
-                    *l_out += gain * (l0 * (1.0 - fraction) + l1 * fraction);
-                    *r_out += gain * (r0 * (1.0 - fraction) + r1 * fraction);
+                    let (l, r) = pcm.stereo_lerp(local, clip.lead);
+                    *l_out += gain * l;
+                    *r_out += gain * r;
                 }
             }
             chunk_start = chunk_end;

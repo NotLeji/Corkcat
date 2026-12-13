@@ -565,12 +565,12 @@ pub struct ExportRequest {
     /// Ten bits a channel rather than eight.
     #[serde(default)]
     pub ten_bit: bool,
-    /// VBR (the CRF carries the quality) or CBR (the bitrate is the
-    /// target). VBR when a request does not say.
+    /// Rate control mode: VBR (CRF quality), CQP (constant QP), Average
+    /// (target average bitrate), or CBR (constant bitrate). VBR when omitted.
     #[serde(default, deserialize_with = "rate_mode_by_name")]
     pub rate_mode: RateMode,
-    /// Target bitrate in kbps, used when `rate_mode` is CBR. Zero means
-    /// "not set" and the encoder falls back to VBR.
+    /// Target bitrate in kbps, used when `rate_mode` is Average or CBR. Zero
+    /// means "not set" and the encoder falls back to VBR/quality.
     #[serde(default)]
     pub bitrate_kbps: u32,
     /// The levels the file is written in and tagged with, by name:
