@@ -315,7 +315,14 @@ impl VideoCodec {
     /// feeds eight bits only. ProRes is ten bits whether asked or not; VP9
     /// with alpha is eight, as libvpx takes its alpha layer at eight only.
     pub fn ten_bit_available(self) -> bool {
-        self.linked(true, true).next().is_some()
+        self.ten_bit_available_for(true)
+    }
+
+    /// [`VideoCodec::ten_bit_available`] with `hardware` controlling whether
+    /// GPU encoders are considered (e.g., HEVC on Linux/Windows is 8-bit only
+    /// on the CPU).
+    pub fn ten_bit_available_for(self, hardware: bool) -> bool {
+        self.linked(hardware, true).next().is_some()
     }
 
     /// Whether the encoder an export would pick first is the platform's
@@ -1386,7 +1393,7 @@ fn open_video(
         _ if family == Family::Nvenc && cqp => ffmpeg::dict! {
             "preset" => "p5",
             "rc" => "constqp",
-            "qp" => &options.crf.min(51).to_string(),
+            "qp" => &nvenc_cqp(encoder_name, options.crf).to_string(),
         },
         _ if family == Family::Nvenc => ffmpeg::dict! {
             "preset" => "p5",
@@ -1462,6 +1469,17 @@ fn open_video(
         .open_with(settings)
         .map_err(|error| ffi::fail_said("open encoder", path, error))?;
     Ok((encoder, pixel_format))
+}
+
+/// Constant-QP value for an NVENC encoder from the 0–51 scale: H.264/HEVC
+/// take 0–51 directly, while `av1_nvenc` takes AV1's 0–255 qindex scale.
+fn nvenc_cqp(encoder_name: &str, qp: u8) -> u16 {
+    let clamped = u16::from(qp.min(51));
+    if encoder_name == "av1_nvenc" {
+        clamped * 5
+    } else {
+        clamped
+    }
 }
 
 /// `options` as the codec can take them. ProRes is ten bits and video
@@ -3089,6 +3107,10 @@ mod tests {
         }
         assert_eq!(RateMode::Cqp.name(), "cqp");
         assert!(RateMode::ALL.contains(&RateMode::Cqp));
+        assert_eq!(nvenc_cqp("h264_nvenc", 20), 20);
+        assert_eq!(nvenc_cqp("hevc_nvenc", 51), 51);
+        assert_eq!(nvenc_cqp("av1_nvenc", 20), 100);
+        assert_eq!(nvenc_cqp("av1_nvenc", 51), 255);
 
         assert_eq!(kvazaar_preset("veryfast"), "veryfast");
         assert_eq!(kvazaar_preset("placebo"), "placebo");

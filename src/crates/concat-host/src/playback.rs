@@ -1998,11 +1998,26 @@ fn build_stream(
     let sample_format = supported.sample_format();
     let config = stream_config(supported);
 
-    match sample_format {
-        cpal::SampleFormat::F32 => stream_for::<f32>(device, &config, rx, shared, last_active),
-        cpal::SampleFormat::I16 => stream_for::<i16>(device, &config, rx, shared, last_active),
-        cpal::SampleFormat::U16 => stream_for::<u16>(device, &config, rx, shared, last_active),
+    let open = |cfg: &cpal::StreamConfig| match sample_format {
+        cpal::SampleFormat::F32 => stream_for::<f32>(device, cfg, rx, shared, last_active),
+        cpal::SampleFormat::I16 => stream_for::<i16>(device, cfg, rx, shared, last_active),
+        cpal::SampleFormat::U16 => stream_for::<u16>(device, cfg, rx, shared, last_active),
         other => Err(format!("unsupported sample format {other:?}")),
+    };
+    match open(&config) {
+        Ok(built) => Ok(built),
+        Err(first_err) if config.buffer_size != cpal::BufferSize::Default => {
+            log::debug!(
+                "audio stream failed with {:?} ({first_err}); falling back to default buffer size",
+                config.buffer_size
+            );
+            let fallback = cpal::StreamConfig {
+                buffer_size: cpal::BufferSize::Default,
+                ..config
+            };
+            open(&fallback)
+        }
+        Err(err) => Err(err),
     }
 }
 

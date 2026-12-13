@@ -464,14 +464,15 @@ impl ExportPane {
         !chosen.keeps_alpha()
             && is_hdr(&showing_frame(studio).color)
             && !self.sdr
-            && deep.ten_bit_available()
+            && deep.ten_bit_available_for(self.hardware)
             && writable(deep)
     }
 
     /// Whether the file is written at ten bits: HDR always, SDR when the
     /// switch asks and the codec can be written that deep here.
     pub fn deep(&self, studio: &Studio) -> bool {
-        self.hdr(studio) || (self.ten_bit && self.codec(studio).ten_bit_available())
+        self.hdr(studio)
+            || (self.ten_bit && self.codec(studio).ten_bit_available_for(self.hardware))
     }
 
     /// Starts the render on a worker, once the name is a file's and no
@@ -534,7 +535,11 @@ impl ExportPane {
             } else {
                 concat_media::RateMode::Average
             },
-            bitrate_kbps: if self.cqp { 0 } else { self.target_kbps(studio) },
+            bitrate_kbps: if self.cqp {
+                0
+            } else {
+                self.target_kbps(studio)
+            },
             // Video range, what every player and every platform expects.
             color_range: ColorRange::Limited,
             hdr: self.hdr(studio),
@@ -739,7 +744,7 @@ impl ExportPane {
             hdr: self.hdr(studio),
             deep_available: concat_media::VideoCodec::ALL
                 .iter()
-                .any(|codec| codec.ten_bit_available()),
+                .any(|codec| codec.ten_bit_available_for(self.hardware)),
             hdr_label: match frame.color {
                 ColorSpace::Pq => "HDR (PQ)",
                 _ => "HDR (HLG)",
