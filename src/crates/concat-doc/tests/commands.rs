@@ -12,8 +12,8 @@ use concat_doc::commands::{
 use concat_doc::model::{
     Background, BeatMarks, CaptionLook, Color, ColorRange, Content, Cover, Crop, Cutout,
     CutoutMode, Ease, Effect, EffectId, Frame, Item, ItemId, LaneId, LinkKind, Mask, MaskId, Media,
-    MediaId, MediaKind, Model, Motion, Move, SequenceId, ShapeStyle, Size, SpeedGraph, SpeedPoint,
-    Stabilize, Stroke, Subject, Take, TimeCurve, TimeMap, Title, VoiceKind, VoiceMix,
+    MediaId, MediaKind, Model, Motion, Move, SequenceId, ShapeStyle, Size, SoundStream, SpeedGraph,
+    SpeedPoint, Stabilize, Stroke, Subject, Take, TimeCurve, TimeMap, Title, VoiceKind, VoiceMix,
 };
 use concat_doc::{
     Budget, Document, Entry as Step, History, Origin, TICKS_PER_SECOND, Tick, TickDur, TickLen,
@@ -2554,4 +2554,79 @@ fn labels_are_plain_words() {
         .label(),
         "Split clip"
     );
+}
+
+#[test]
+fn multitrack_video_spawns_extra_audio_tracks_and_keeps_detach_reattach() {
+    let mut h = project();
+    let mut multi = video("obs.mkv", 4.0);
+    multi.streams = vec![
+        SoundStream {
+            index: 1,
+            channels: 2,
+            sample_rate: 48_000,
+            title: "Desktop".into(),
+            ..SoundStream::default()
+        },
+        SoundStream {
+            index: 2,
+            channels: 1,
+            sample_rate: 48_000,
+            title: "Mic".into(),
+            ..SoundStream::default()
+        },
+        SoundStream {
+            index: 3,
+            channels: 2,
+            sample_rate: 48_000,
+            ..SoundStream::default()
+        },
+    ];
+    let media_id = add_media(&mut h, multi);
+    let video_id = clip_at(&mut h, media_id, 1.0);
+
+    // Track 1 stays on the video clip; Tracks 2 and 3 spawn as unlinked Sound clips.
+    assert_eq!(m(&h).items.len(), 3);
+    let v = item(&h, video_id);
+    assert!(!v.sound.muted);
+    let Content::Media(v_cut) = &v.content else {
+        panic!("expected media clip");
+    };
+    assert_eq!(v_cut.take, Take::Whole);
+    assert_eq!(v_cut.stream, None);
+
+    let mut extras: Vec<_> = m(&h)
+        .items
+        .iter()
+        .filter(|&(id, _)| id != video_id)
+        .map(|(_, it)| it.clone())
+        .collect();
+    extras.sort_by_key(|it| match &it.content {
+        Content::Media(cut) => cut.stream,
+        _ => None,
+    });
+    assert_eq!(extras.len(), 2);
+    for (extra, expected_stream, expected_name) in [
+        (&extras[0], Some(2), "obs.mkv · Mic"),
+        (&extras[1], Some(3), "obs.mkv · Track 3"),
+    ] {
+        assert_eq!((extra.start, extra.len), (v.start, v.len));
+        assert!(extra.link.is_none());
+        assert_ne!(extra.lane, v.lane);
+        assert_eq!(extra.name, expected_name);
+        let Content::Media(cut) = &extra.content else {
+            panic!("expected media clip");
+        };
+        assert_eq!(cut.take, Take::Sound);
+        assert_eq!(cut.stream, expected_stream);
+    }
+    assert_ne!(extras[0].lane, extras[1].lane);
+
+    // Detach and reattach Track 1 without touching Tracks 2 and 3.
+    let detached: ItemId = created(&exec(&mut h, Command::DetachAudio { item: video_id }));
+    assert!(item(&h, video_id).sound.muted);
+    assert_eq!(m(&h).items.len(), 4);
+    exec(&mut h, Command::ReattachAudio { item: detached });
+    assert!(!item(&h, video_id).sound.muted);
+    assert_eq!(m(&h).items.len(), 3);
 }
